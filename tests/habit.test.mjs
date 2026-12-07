@@ -2,14 +2,16 @@
 // 手計算の答えは、各テストの説明とコメントにある。データは架空（テストA社など）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeDebts, fixedLines, pendingSnapshots, periodAmounts, periodOf, syncSnapshotSpent } from '../js/budget.js';
+import { activeDebts, fixedLines, pendingSnapshots, periodAmounts, periodOf, syncSnapshotSpent, whatIf } from '../js/budget.js';
 import { buildPlan, pickResult } from '../js/calc.js';
 import {
   LATE_HOUR,
   MILESTONES,
   SNOOZE_DAYS,
+  activeBonusPlan,
   bonusCandidates,
   bonusPlan,
+  bonusProgress,
   borrowedDebt,
   defaultDueDate,
   laterImpact,
@@ -22,7 +24,7 @@ import {
   streakOf,
 } from '../js/habit.js';
 import { initialLaterSources, initialQuick } from '../js/storage.js';
-import { debt, deepFreeze, fixed, income, later, loan, makeData, resetIds, spend } from './fixtures.mjs';
+import { bonusRecord, debt, deepFreeze, fixed, income, later, loan, makeData, resetIds, spend } from './fixtures.mjs';
 
 /** 給料日15日・前倒しありの家計（期間：10/15〜11/12、11/13〜12/14、12/15〜1/14、1/15〜2/14。11/15 が日曜なので 11/13 から） */
 const SETTINGS = { payday: 15, shiftEarly: true, since: '2026-10-15' };
@@ -654,4 +656,83 @@ test('返す順番：「おすすめ」なら今までどおり plan.recommended
   // 設定がない・知らない値は「おすすめ」
   for (const x of [undefined, null, '', 'weird', 'base']) assert.equal(pickResult(plan, x), plan[plan.recommended]);
   assert.equal(pickResult(plan, 'avalanche').strategy, 'avalanche');
+});
+
+test('返す順番：もしも（返済への上乗せを変えたときの完済時期・利息）も、設定の順番に従う', () => {
+  const period = periodOf(SETTINGS, '2026-12-20');
+  const mk = (order) => bonusData({ order });
+  // 上乗せ 0 → 3,000円。どちらの順番でも、buildPlan の同じ順番の結果と一致する
+  const plan = buildPlan(mk('snowball').debts, { lumpSum: 0, monthlyExtra: 3000 });
+  assert.notEqual(plan.avalanche.totalInterest, plan.snowball.totalInterest); // 順番で結果が違うデータであること
+  for (const order of ['avalanche', 'snowball']) {
+    const r = whatIf(mk(order), [{ type: 'extra', value: 3000 }], period);
+    assert.equal(r.plan.after.months, plan[order].months, `${order}：月数`);
+    assert.equal(r.plan.after.totalInterest, plan[order].totalInterest, `${order}：利息`);
+  }
+  // 設定がない（おすすめ）なら今までどおり
+  const rec = whatIf(mk('recommended'), [{ type: 'extra', value: 3000 }], period);
+  assert.equal(rec.plan.after.totalInterest, plan[plan.recommended].totalInterest);
+});
+
+// =====================================================================
+// 3.4 ボーナスの返済計画の進み具合
+// =====================================================================
+
+/** 会社 dA（残高8万）・dB（3万）・dC（15万）・dD（完済）。返済の記録 rec1（dA）がある */
+function progressData(allocation, doneAt = null, extra = {}) {
+  const data = bonusData({ order: 'snowball' });
+  data.records = [{ id: 'rec1', debtId: 'dA', date: '2026-12-12', type: 'extra', amount: 50000, interest: 0, principal: 50000, balanceAfter: 80000, createdAt: '2026-12-12T00:00:00.000Z' }];
+  data.bonuses = [bonusRecord({ id: 'bn1', date: '2026-12-10', allocation, doneAt, ...extra })];
+  return data;
+}
+
+test('ボーナスの進み具合：返した行（記録がある）・まだの行・会社が無い行・残高が0の行を分ける。まだの額は残高までに切る', () => {
+  const data = progressData([
+    { debtId: 'dA', amount: 50000, recordId: 'rec1' }, // 返した
+    { debtId: 'dB', amount: 30000, recordId: null }, // まだ
+    { debtId: 'dC', amount: 200000, recordId: null }, // まだ。残高 15万までに切る
+    { debtId: 'dD', amount: 10000, recordId: null }, // 残高が0（完済済み）
+    { debtId: 'gone', amount: 10000, recordId: null }, // 会社が見つからない
+  ]);
+  const p = bonusProgress(data, data.bonuses[0]);
+  assert.deepEqual(p.rows.map((r) => [r.debtId, r.done, r.pending, r.settled, r.missing, r.amount]), [
+    ['dA', true, false, false, false, 50000],
+    ['dB', false, true, false, false, 30000],
+    ['dC', false, true, false, false, 150000],
+    ['dD', false, false, true, false, 10000],
+    ['gone', false, false, false, true, 10000],
+  ]);
+  assert.deepEqual([p.pending, p.pendingAmount, p.doneCount, p.finished], [2, 180000, 1, false]);
+  assert.equal(p.rows[0].record.id, 'rec1');
+  assert.equal(p.rows[4].name, '（削除した会社）');
+  // 記録が見つからない recordId は「まだ」の扱い（消された記録）
+  const lost = progressData([{ debtId: 'dB', amount: 30000, recordId: 'no-such-record' }]);
+  assert.deepEqual([bonusProgress(lost, lost.bonuses[0]).pending, bonusProgress(lost, lost.bonuses[0]).doneCount], [1, 0]);
+});
+
+test('ボーナスの進み具合：入れ先が空・全部返した・全部残高0なら finished', () => {
+  const none = progressData([]);
+  assert.equal(bonusProgress(none, none.bonuses[0]).finished, true);
+  const all = progressData([{ debtId: 'dA', amount: 50000, recordId: 'rec1' }]);
+  assert.deepEqual([bonusProgress(all, all.bonuses[0]).finished, bonusProgress(all, all.bonuses[0]).pending], [true, 0]);
+  const zero = progressData([{ debtId: 'dD', amount: 5000, recordId: null }]);
+  assert.equal(bonusProgress(zero, zero.bonuses[0]).finished, true);
+});
+
+test('今進めている計画：まだ返していない行があって、終わりにしていない、一番新しいボーナス。なければ null', () => {
+  const rows = [{ debtId: 'dB', amount: 30000, recordId: null }];
+  assert.equal(activeBonusPlan(progressData(rows, '2026-12-11T00:00:00.000Z')), null, 'doneAt があれば（取りやめ・完了）対象外');
+  assert.equal(activeBonusPlan(progressData([{ debtId: 'dA', amount: 50000, recordId: 'rec1' }])), null, '全部返していれば対象外');
+  assert.equal(activeBonusPlan(progressData([])), null);
+  assert.equal(activeBonusPlan(makeData()), null, 'ボーナスがなければ null');
+  const act = activeBonusPlan(progressData(rows));
+  assert.equal(act.bonus.id, 'bn1');
+  assert.deepEqual([act.progress.pending, act.progress.pendingAmount], [1, 30000]);
+  // 2つあれば新しい日付のほう
+  const two = progressData(rows);
+  two.bonuses.push(bonusRecord({ id: 'bn2', date: '2026-12-15', allocation: [{ debtId: 'dC', amount: 1000, recordId: null }] }));
+  assert.equal(activeBonusPlan(two).bonus.id, 'bn2');
+  // 入力を書き換えない
+  const frozen = deepFreeze(progressData(rows));
+  assert.doesNotThrow(() => activeBonusPlan(frozen));
 });

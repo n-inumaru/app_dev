@@ -1,11 +1,11 @@
-// 強化（習慣づくり）フェーズ2〜3の通しテスト：1タップの記録・取り消し・記録し忘れのお知らせ（アプリの中）・?open=spend（フェーズ2）、借り直しの記録・連続日数・後払い（フェーズ3）
+// 強化（習慣づくり）フェーズ2〜4の通しテスト：1タップの記録・取り消し・記録し忘れのお知らせ（アプリの中）・?open=spend（フェーズ2）、借り直しの記録・連続日数・後払い（フェーズ3）
 // 実行：npm run e2e（単独なら node tests/e2e/e2e-habit.mjs [スクリーンショットのフォルダー]）
 // 「今日」は 2026-12-20（日）の10時に固定する（時間の判定のテストは 19:59・20:00・21:00 も使う）。
 //   給料日15日・前倒しあり：今の期間 12月15日〜2027年1月14日（31日間。今日を含む残り26日）
 //   前の期間 11月13日〜12月14日（11/15 が日曜なので前倒し）、その前 10月15日〜11月12日
 // 保存データは localStorage に直接入れる（架空のデータだけ）。数字は、テスト側で手計算した答えと照らし合わせる。
 import { chromium } from 'playwright-core';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
@@ -1118,6 +1118,513 @@ await reviewHb('w393-dark', { colorScheme: 'dark' }, 393, true);
 await reviewHb('w360-light', {}, 360, true);
 await reviewHb('w360-dark', { colorScheme: 'dark' }, 360, false);
 
+
+// ===============================================================
+// I. 強化フェーズ4：ボーナスの使い道・返す順番・解約の手続き・バックアップ・空の状態
+// ===============================================================
+// 会社：P社（残高3万・年12%・毎月5千）、Q社（8万・年18%・8千）、R社（15万・年15%・8千）、S社（完済済み・解約していない）、T社（解約済み）
+// 家計：収入25万 − 家賃7万 − 返済 2.1万（5千＋8千＋8千）− 後払い2万（12/28 払い。今の期間 12/15〜1/14）＝ 139,000円。
+//   後払いを「ボーナスから払う」にすると固定費から外れて 159,000円。
+// 返す順番「おすすめ」＝利率の高い順（Q → R → P。この残高では、2つの順番で利息の合計が同じなので、同点なら利率の高い順）。
+// 「残高の少ない順」は P → Q → R。ボーナス20万 − 取り分け3万 ＝ 17万：
+//   おすすめ：Q 8万（完済）→ R 9万 → P 0。 残高の少ない順：P 3万（完済）→ Q 8万（完済）→ R 6万。
+const IP = { id: 'd-p', name: 'テストP社', balance: 30000, rate: 12, payment: 5000, startBalance: 30000, closedAt: null, createdAt: T0, updatedAt: T0 };
+const IQ = { id: 'd-q', name: 'テストQ社', balance: 80000, rate: 18, payment: 8000, startBalance: 80000, closedAt: null, createdAt: T0, updatedAt: T0 };
+const IR = { id: 'd-r', name: 'テストR社', balance: 150000, rate: 15, payment: 8000, startBalance: 150000, closedAt: null, createdAt: T0, updatedAt: T0 };
+const IS = { id: 'd-s', name: 'テストS社', balance: 0, rate: 15, payment: 6000, startBalance: 40000, closedAt: null, createdAt: T0, updatedAt: T0 };
+const IT = { id: 'd-t', name: 'テストT社', balance: 0, rate: 15, payment: 6000, startBalance: 40000, closedAt: '2026-11-30', createdAt: T0, updatedAt: T0 };
+const CAND = { id: 'b-cand', kind: 'later', debtId: null, source: 'テストキャリア', date: '2026-12-10', amount: 20000, memo: '', dueDate: '2026-12-28', payWith: 'budget', bonusId: null, createdAt: T0, updatedAt: T0 };
+function iData({ debts = [IP, IQ, IR, IS, IT], borrows = [CAND], bonuses = [], order = 'recommended', lump = 0, records = [] } = {}) {
+  const d = hData({ debts, borrows, records });
+  d.habit.order = order;
+  d.plan.lumpSum = lump;
+  d.bonuses = structuredClone(bonuses);
+  return d;
+}
+const bonusRec = (o) => ({ id: 'bn-1', date: '2026-12-18', amount: 300000, memo: '', setAside: [], allocation: [], createdAt: T0, doneAt: null, ...o });
+
+/** 独立の検算：月ごとに数え直す（利息 → 返済 → 余りを優先順に。毎月の返済の総額は変えない） */
+function simDebts(list, mode = 'avalanche', totalBudget = null) {
+  const ds = list.filter((d) => d.balance > 0).map((d) => ({ ...d, start: d.balance }));
+  const budget = totalBudget ?? ds.reduce((s, d) => s + d.payment, 0);
+  let months = 0;
+  let interest = 0;
+  while (ds.some((d) => d.balance > 0) && months < 600) {
+    months += 1;
+    for (const d of ds) {
+      if (d.balance > 0) {
+        const i = Math.floor((d.balance * d.rate) / 1200);
+        d.balance += i;
+        interest += i;
+      }
+    }
+    let used = 0;
+    for (const d of ds) {
+      if (d.balance > 0) {
+        const x = Math.min(d.payment, d.balance);
+        d.balance -= x;
+        used += x;
+      }
+    }
+    let pool = budget - used;
+    const order = [...ds].sort((a, b) => (mode === 'avalanche' ? b.rate - a.rate : a.start - b.start));
+    for (const d of order) {
+      if (pool <= 0) break;
+      if (d.balance <= 0) continue;
+      const x = Math.min(pool, d.balance);
+      d.balance -= x;
+      pool -= x;
+    }
+  }
+  return { months, interest };
+}
+const payoffYM = (months) => {
+  const t = 2026 * 12 + 11 + months;
+  return `${Math.floor(t / 12)}年${(t % 12) + 1}月`;
+};
+const nf = (n) => n.toLocaleString('en-US');
+const budgetFree = async (p) => {
+  await p.click('.tabbar [data-tab="budget"]');
+  await p.waitForSelector('#today-card');
+  return hero(p);
+};
+const rowAmts = (p) => p.locator('[data-bn-amt]').evaluateAll((els) => els.map((e) => Number(e.value.replace(/,/g, '') || 0).toLocaleString('en-US')));
+const closeItems = (p) => p.locator('#hb-close .hb-cl-name').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim().split(' ')[0]));
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+
+step('I1 ボーナスの使い道：入口・シート（取り分け・返済に回す額・入れ先・効果）');
+const I1 = await newPage();
+const ip = I1.page;
+const im = mk(ip);
+await openApp(ip, iData(), { tab: 'plan', waitToday: false });
+await ip.waitForSelector('#hb-bonus-entry');
+ok((await txt(ip, '#hb-bonus-entry')).includes('返す順番：おすすめ') && !(await ip.locator('[data-action="h-bonus-open"]').isDisabled()), '提案画面の上に入口。返済中の会社があるので押せる。「返す順番：おすすめ」');
+ok(await ip.evaluate(() => document.querySelector('#view').firstElementChild.id === 'hb-bonus-entry'), '入口は提案画面の一番上');
+ok((await budgetFree(ip)) === '139,000円', '今の期間の自由に使える額：139,000円（後払い2万が12/28払いで入っている）');
+await ip.click('.tabbar [data-tab="plan"]');
+await ip.click('[data-action="h-bonus-open"]');
+await im.sheetOpen();
+ok(await ip.evaluate(() => !document.activeElement || !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)), '入力欄にカーソルが入っていない');
+{
+  const names = (await ip.locator('.hb-bn-name').allInnerTexts()).map((t) => flat(t).split(' ')[0]);
+  ok(names.join('/') === 'テストQ社/テストR社/テストP社', `入れ先の並び（おすすめ＝利率の高い順）：${names.join('/')}`);
+  const cand = await txt(ip, '.hb-bn-cand');
+  ok((await ip.locator('.hb-bn-cand').count()) === 1 && cand.includes('テストキャリア') && cand.includes('20,000円'), '取り分けの候補：支払う日が今日以降の後払い');
+  const t = await im.text('#h-bonus-form');
+  ok(t.includes('家計の収入には入れません') && t.includes('今日返すといくらで完済か'), '「収入には入れません」と、完済の額の注意');
+}
+await ip.fill('#bn-amount', '20万');
+ok((await txt(ip, '#bn-avail')).includes('200,000円') && (await rowAmts(ip)).join('/') === '80,000/120,000/0', `額だけ入れると、返済に回す額 200,000円：${(await rowAmts(ip)).join('/')}`);
+await ip.check('input[data-bn-cand]');
+ok((await txt(ip, '#bn-avail')).includes('180,000円') && (await txt(ip, '#bn-avail')).includes('取り分け 20,000円'), '後払いにチェック：返済に回す額 180,000円');
+await ip.click('#bn-free-add');
+await ip.fill('#bn-f-name-0', 'テスト予備');
+await ip.fill('#bn-f-amt-0', '1万');
+ok((await txt(ip, '#bn-avail')).includes('170,000円'), '自由な行 1万円：返済に回す額 170,000円');
+ok((await rowAmts(ip)).join('/') === '80,000/90,000/0' && (await ip.locator('.hb-bn-row').nth(0).innerText()).includes('完済') && !(await ip.locator('.hb-bn-row').nth(1).innerText()).includes('完済'), '入れ先：Q 8万（完済の印）・R 9万・P 0');
+// 手で直す：R を 6万 → 残りの P に 3万が入って完済
+await ip.fill('#bn-a-1', '60000');
+ok((await rowAmts(ip)).join('/') === '80,000/60,000/30,000', `R を手で 6万にすると、残りが P に入る：${(await rowAmts(ip)).join('/')}`);
+{
+  const t = flat(await ip.locator('#bn-sum').innerText());
+  const bs = simDebts([IP, IQ, IR]);
+  const as = simDebts([{ ...IR, balance: 90000 }], 'avalanche', 21000); // 毎月の返済の総額（5千＋8千＋8千）は変えない
+  ok(t.includes('入れ先の合計 170,000円') && t.includes('完済する会社 2社') && t.includes('毎月の返済が浮く額 13,000円'), `まとめ：合計 17万・完済 2社・毎月 13,000円浮く：${t.slice(0, 90)}`);
+  ok(t.includes(`${payoffYM(bs.months)} → ${payoffYM(as.months)}（${bs.months - as.months}か月早まります）`), `完済の見込み（独立に数えた答え）：${bs.months}か月 → ${as.months}か月：${t}`);
+  ok(t.includes(`−${nf(bs.interest - as.interest)}円`), `利息の合計 −${nf(bs.interest - as.interest)}円（${nf(bs.interest)} → ${nf(as.interest)}）`);
+  await shot('w393-light-bonus-sheet', ip, false);
+}
+// 入れ先の合計が多すぎる／取り分けが多すぎる
+await ip.fill('#bn-a-0', '80000');
+await ip.fill('#bn-a-1', '150000');
+ok((await txt(ip, '#bn-sum')).includes('60,000円 超えています'), '入れ先の合計が返済に回す額を超えると、エラーの文');
+await ip.click('#h-bonus-form button[type="submit"]');
+ok((await im.stored()).bonuses.length === 0 && (await im.toastText()).includes('超えています'), '超えたままでは保存できない');
+await ip.fill('#bn-a-0', '');
+await ip.fill('#bn-a-1', '');
+await ip.locator('#bn-a-1').blur();
+ok((await rowAmts(ip)).join('/') === '80,000/90,000/0', `手で直した額を空にすると、自動の額に戻る：${(await rowAmts(ip)).join('/')}`);
+await ip.fill('#bn-f-amt-0', '200000');
+ok((await txt(ip, '#bn-avail')).includes('多くなっています'), '取り分けがボーナスの額を超えると、エラーの文');
+await ip.fill('#bn-f-amt-0', '1万');
+await ip.fill('#bn-a-1', '60000');
+await ip.click('#h-bonus-form button[type="submit"]');
+await im.sheetClosed();
+{
+  const s = await im.stored();
+  const b = s.bonuses[0];
+  ok(s.bonuses.length === 1 && b.date === '2026-12-20' && b.amount === 200000 && b.doneAt === null, 'ボーナスが1件保存された（20万・今日）');
+  ok(b.setAside.length === 2 && b.setAside[0].name === 'テストキャリア' && b.setAside[0].amount === 20000 && b.setAside[0].borrowId === 'b-cand' && b.setAside[1].name === 'テスト予備' && b.setAside[1].borrowId === null, '取り分け：後払い（borrowId つき）と自由な行');
+  ok(b.allocation.map((a) => `${a.debtId}:${a.amount}:${a.recordId}`).join(',') === 'd-q:80000:null,d-r:60000:null,d-p:30000:null', `入れ先：${b.allocation.map((a) => `${a.debtId}:${a.amount}`).join(',')}`);
+  ok(s.borrows[0].payWith === 'bonus' && s.borrows[0].bonusId === b.id, '後払いは「ボーナスから払う」になった');
+}
+ok((await budgetFree(ip)) === '159,000円', '取り分けた後払いが家計の固定費から消えて、自由に使える額は 159,000円');
+
+step('I2 ホームの「ボーナスの返済計画」：「返した」で返済の記録 → 残高 → 完済のお祝い → 完了');
+await ip.click('.tabbar [data-tab="home"]');
+await ip.waitForSelector('#hb-bonus-plan');
+ok(await ip.evaluate(() => [...document.querySelector('#view').children].slice(0, 3).map((e) => e.id).join() === 'hb-streak,hb-bonus-plan,hb-close'), 'ホームの並び：連続日数 → ボーナスの返済計画 → 解約の手続き');
+ok((await ip.locator('.hb-bn-prow').count()) === 3 && (await txt(ip, '#hb-bonus-plan')).includes('あと 3社'), '計画の行は3社。「あと 3社」');
+// 計画は1つずつ：新しいボーナスを入れるとき、前の計画の残りを足せる
+await ip.click('.tabbar [data-tab="plan"]');
+await ip.click('[data-action="h-bonus-open"]');
+await im.sheetOpen();
+ok((await txt(ip, '.hb-bn-carry')).includes('3社') && (await txt(ip, '.hb-bn-carry')).includes('170,000円') && (await ip.locator('#bn-carry').isChecked()), '計画が残っているので「前の計画の残り（3社・170,000円）を足す」が出る（初めからチェック）');
+await ip.fill('#bn-amount', '10万');
+ok((await txt(ip, '#bn-avail')).includes('270,000円'), '足すと、返済に回す額は 10万 ＋ 17万 ＝ 270,000円');
+await ip.click('#sheet [data-action="close-sheet"]');
+await im.sheetClosed();
+ok((await im.stored()).bonuses.length === 1, 'シートを閉じただけでは何も変わらない');
+await ip.click('.tabbar [data-tab="home"]');
+// Q を返した
+await ip.locator('.hb-bn-prow', { hasText: 'テストQ社' }).locator('[data-action="h-bonus-paid"]').click();
+await im.sheetOpen();
+ok((await txt(ip, '#sheet h2')) === 'テストQ社 に返した' && (await ip.inputValue('#bp-amount')) === '80,000' && (await ip.inputValue('#bp-date')) === '2026-12-20', '「返した」のシート：日付は今日・額は計画の額');
+ok((await txt(ip, '#bp-preview')).includes('80,000円 → 0円'), 'プレビュー：残高 80,000円 → 0円');
+await ip.fill('#bp-amount', '90000');
+await ip.click('#h-paid-form button[type="submit"]');
+ok((await ip.textContent('#bp-amount-err')).includes('残高（80,000円）を超えています'), '残高より多いとエラー');
+await ip.fill('#bp-amount', '80000');
+await ip.click('#h-paid-form button[type="submit"]');
+await ip.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(ip);
+  ok(t.includes('テストQ社 を完済しました！') && t.includes('解約がまだなら、ホームの「解約の手続き」から進められます。'), '完済のお祝いの最後に、解約の一言');
+}
+await im.answer(false);
+{
+  const s = await im.stored();
+  const rec = s.records[s.records.length - 1];
+  ok(rec.debtId === 'd-q' && rec.type === 'extra' && rec.amount === 80000 && rec.interest === 0 && rec.balanceAfter === 0 && rec.date === '2026-12-20', '返済の記録：Q社・追加の返済・80,000円・残高 0円');
+  ok(s.debts.find((d) => d.id === 'd-q').balance === 0 && s.bonuses[0].allocation[0].recordId === rec.id, 'Q社の残高が 0円になり、計画の行に記録が結びついた');
+}
+ok((await txt(ip, '#hb-bonus-plan')).includes('あと 2社') && (await txt(ip, '.hb-bn-prow:has-text("テストQ社")')).includes('返した（12月20日）'), '計画カード：Q社は「返した（12月20日）」、あと 2社');
+// R を返した（利息 500円を分けて入れる）
+await ip.locator('.hb-bn-prow', { hasText: 'テストR社' }).locator('[data-action="h-bonus-paid"]').click();
+await im.sheetOpen();
+await ip.fill('#bp-amount', '60500');
+await ip.fill('#bp-interest', '500');
+ok((await txt(ip, '#bp-preview')).includes('元金に充てる額：60,000円') && (await txt(ip, '#bp-preview')).includes('150,000円 → 90,000円'), 'うち利息を入れると、元金 60,000円・残高 150,000円 → 90,000円');
+await ip.click('#h-paid-form button[type="submit"]');
+await im.sheetClosed();
+ok((await im.stored()).debts.find((d) => d.id === 'd-r').balance === 90000, 'R社の残高 90,000円');
+// P を返した → 全部返したので「完了」
+await ip.locator('.hb-bn-prow', { hasText: 'テストP社' }).locator('[data-action="h-bonus-paid"]').click();
+await im.sheetOpen();
+await ip.click('#h-paid-form button[type="submit"]');
+await ip.waitForFunction(() => document.getElementById('modal').open);
+await im.answer(true);
+{
+  const s = await im.stored();
+  ok(s.bonuses[0].doneAt !== null && s.bonuses[0].allocation.every((a) => a.recordId), '全部返した：doneAt が入り、3行とも記録に結びついた');
+  ok(s.plan.monthlyExtra === 5000, '完済のお祝いで「余剰金に足す」を選んだので、毎月の余剰金 5,000円（P社の返済額）');
+}
+ok((await txt(ip, '#hb-bonus-plan')).includes('完了') && (await ip.locator('#hb-bonus-plan [data-action="h-bonus-paid"]').count()) === 0, '計画カードは「完了」（返したボタンは消える）');
+await shot('w393-light-bonus-done', ip);
+// 次の日からは、カードは出ない。設定の「ボーナスの記録」に残る
+await I1.context.clock.setFixedTime(new Date('2026-12-21T10:00:00+09:00'));
+await ip.reload();
+await ip.waitForSelector('.view .card');
+ok((await ip.locator('#hb-bonus-plan').count()) === 0, '次の日は、計画カードは出ない');
+await ip.click('[data-action="open-settings"]');
+await ip.waitForSelector('#hb-bonus-settings');
+{
+  const t = flat(await ip.locator('#hb-bonus-settings').innerText());
+  ok(t.includes('完了') && t.includes('テストキャリア 20,000円') && t.includes('テスト予備 10,000円') && t.includes('テストQ社 80,000円（返した）'), `ボーナスの記録に残る：${t}`);
+}
+await ip.click('#sheet [data-action="close-sheet"]');
+await I1.context.clock.setFixedTime(NOW);
+
+step('I3 解約の手続き：カード・解約した・あとで（7日後にまた出る）・借入の選択肢・取り消し');
+await ip.reload();
+await ip.waitForSelector('#hb-close');
+ok((await closeItems(ip)).join('/') === 'テストP社/テストQ社/テストS社', `解約の手続きカード（完済して、まだ解約していない会社。解約済みのT社は出ない）：${(await closeItems(ip)).join('/')}`);
+{
+  const t = await txt(ip, '#hb-close');
+  ok(t.includes('残高が0円になったか確かめる') && t.includes('解約を申し出る') && t.includes('カードを使えなくする'), '共通の手順3つ');
+  const sizes = await ip.locator('#hb-close .btn').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+  ok(sizes.length === 6 && sizes.every((h) => h >= 44), `ボタンは44px以上（最小 ${Math.min(...sizes)}px）`);
+  await shot('w393-light-close-card', ip);
+}
+// 借入の選択肢：S社はまだ「完済済み」として出る
+await ip.click('.tabbar [data-tab="records"]');
+await ip.click('.hb-add');
+await im.sheetOpen();
+ok((await ip.locator('#hb-debt option').allInnerTexts()).map(flat).some((t) => t.startsWith('テストS社')), '解約前は、S社も借入の選択肢に出る');
+await ip.click('#sheet [data-action="close-sheet"]');
+await ip.click('.tabbar [data-tab="home"]');
+await ip.locator('#hb-close .hb-cl-item', { hasText: 'テストS社' }).locator('[data-action="h-close-open"]').click();
+await im.sheetOpen();
+ok((await ip.inputValue('#hc-date')) === '2026-12-20', '解約した日の初期値は今日');
+await ip.click('#h-close-form button[type="submit"]');
+await im.sheetClosed();
+ok((await im.stored()).debts.find((d) => d.id === 'd-s').closedAt === '2026-12-20', 'S社の closedAt が入った');
+ok((await closeItems(ip)).join('/') === 'テストP社/テストQ社', '解約したS社は、カードから消える');
+ok((await txt(ip, '.debt.is-done:has-text("テストS社")')).includes('解約済み') && (await ip.locator('.debt.is-done:has-text("テストS社") [data-action="h-close-undo"]').count()) === 1, '一覧のS社に「解約済み」の印と「解約を取り消す」');
+await ip.click('.tabbar [data-tab="records"]');
+await ip.click('.hb-add');
+await im.sheetOpen();
+{
+  const opts = (await ip.locator('#hb-debt option').allInnerTexts()).map(flat);
+  ok(!opts.some((t) => /テストS社|テストT社/.test(t)) && opts.length === 3, `解約済みの会社（S・T）は借入の選択肢から消える：${opts.join(' / ')}`);
+}
+await ip.click('#sheet [data-action="close-sheet"]');
+await ip.click('.tabbar [data-tab="home"]');
+// あとで → 7日間隠れる
+await ip.locator('#hb-close .hb-cl-item', { hasText: 'テストP社' }).locator('[data-action="h-close-snooze"]').click();
+ok((await closeItems(ip)).join('/') === 'テストQ社', '「あとで」を押したP社は、カードから隠れる');
+for (const [day, shown] of [['2026-12-26', false], ['2026-12-27', true]]) {
+  await I1.context.clock.setFixedTime(new Date(`${day}T10:00:00+09:00`));
+  await ip.reload();
+  await ip.waitForSelector('.view .card');
+  ok((await closeItems(ip)).includes('テストP社') === shown, `${day}（押した日から${day === '2026-12-26' ? 6 : 7}日目）：P社は${shown ? 'また出る' : 'まだ隠れている'}`);
+}
+await I1.context.clock.setFixedTime(NOW);
+await ip.reload();
+await ip.waitForSelector('.view .card');
+// 取り消し
+await ip.locator('.debt.is-done:has-text("テストS社") [data-action="h-close-undo"]').click();
+await im.answer(true);
+ok((await im.stored()).debts.find((d) => d.id === 'd-s').closedAt === null && (await closeItems(ip)).includes('テストS社'), '解約を取り消すと、S社はカードに戻る');
+await I1.context.close();
+
+step('I4 計画の残りを足す／足さない（計画は1つずつ）');
+const planRows = [
+  { debtId: 'd-p', amount: 30000, recordId: null },
+  { debtId: 'd-r', amount: 60000, recordId: null },
+];
+for (const carry of [true, false]) {
+  const C = await newPage();
+  const cp = C.page;
+  const cm = mk(cp);
+  await openApp(cp, iData({ borrows: [], bonuses: [bonusRec({ allocation: planRows })], debts: [IP, IQ, IR] }), { tab: 'plan', waitToday: false });
+  await cp.waitForSelector('#hb-bonus-entry');
+  await cp.click('[data-action="h-bonus-open"]');
+  await cm.sheetOpen();
+  await cp.fill('#bn-amount', '10万');
+  if (!carry) await cp.uncheck('#bn-carry');
+  const expectAvail = carry ? '190,000円' : '100,000円';
+  ok((await txt(cp, '#bn-avail')).includes(expectAvail), `前の計画の残り（9万）を${carry ? '足す' : '足さない'}：返済に回す額 ${expectAvail}`);
+  await cp.click('#h-bonus-form button[type="submit"]');
+  await cm.sheetClosed();
+  const s = await cm.stored();
+  ok(s.bonuses.length === 2 && s.bonuses[0].doneAt !== null && s.bonuses[0].allocation.length === 0, '前の計画は終わりにして、返していない行を外す');
+  const total = s.bonuses[1].allocation.reduce((t, a) => t + a.amount, 0);
+  ok(total === (carry ? 190000 : 100000) && s.bonuses[1].doneAt === null, `新しい計画の入れ先の合計 ${nf(total)}円`);
+  await C.context.close();
+}
+
+step('I5 返す順番の切り替え：提案画面・ボーナスの入れ先・一括返済の記録が従う');
+const I5 = await newPage();
+const op = I5.page;
+const om = mk(op);
+await openApp(op, iData({ borrows: [], lump: 100000 }), { tab: 'plan', waitToday: false });
+await op.waitForSelector('.reco');
+const allocItems = async () => (await op.locator('.reco .alloc li').allInnerTexts()).map((t) => flat(t).replace(/^[0-9]+ /, ''));
+{
+  const t = await txt(op, '.reco');
+  ok(t.includes('利率の高い順に返す') && t.includes('おすすめ') && !t.includes('設定した順番'), '初期（おすすめ）：「利率の高い順に返す」');
+  const items = await allocItems();
+  ok(items.length === 2 && items[0].startsWith('テストQ社') && items[0].includes('80,000円') && items[0].includes('完済') && items[1].startsWith('テストR社') && items[1].includes('20,000円'), `一括の入れ先：Q 8万（完済）→ R 2万：${items.join(' | ')}`);
+}
+await op.click('.hb-od-note [data-action="open-settings"]');
+await op.waitForSelector('#hb-order-settings');
+{
+  const rows = await op.locator('#hb-order-settings .hb-od-row').evaluateAll((els) => els.map((e) => [e.innerText.replace(/\s+/g, ' ').trim(), e.getAttribute('aria-pressed')]));
+  ok(rows.length === 3 && rows[0][1] === 'true' && rows[0][0].includes('選択中') && rows[1][1] === 'false', '返す順番の設定：3つ・「おすすめ」が選択中（文字つき）');
+}
+await op.locator('#hb-order-settings .hb-od-row', { hasText: '残高の少ない順' }).click();
+await op.waitForFunction(() => document.querySelector('#hb-order-settings .hb-od-row[aria-pressed="true"]')?.innerText.includes('残高の少ない順'));
+ok((await om.stored()).habit.order === 'snowball', '保存：habit.order = snowball');
+{
+  const t = await op.locator('#sheet').innerText();
+  ok(t.includes('提案の画面・一括返済の記録・ボーナスの使い道が、この順番に従います') && t.includes('もしも'), '設定に説明（返す順番／計算について）');
+}
+await op.click('#sheet [data-action="close-sheet"]');
+{
+  const t = await txt(op, '.reco');
+  ok(t.includes('残高の少ない順に返す') && t.includes('設定した順番') && t.includes('設定で選んだ順番です'), '提案画面：「残高の少ない順に返す」「設定した順番」');
+  const items = await allocItems();
+  ok(items[0].startsWith('テストP社') && items[0].includes('30,000円') && items[0].includes('完済') && items[1].startsWith('テストQ社') && items[1].includes('70,000円'), `一括の入れ先が変わる：P 3万（完済）→ Q 7万：${items.join(' | ')}`);
+  const rec = await txt(op, '.compare tr.is-rec');
+  ok(rec.includes('残高の少ない順') && rec.includes('設定した順番'), '比べる表の印も、設定の順番');
+}
+await op.click('.tabbar [data-tab="forecast"]');
+ok((await txt(op, '.legend')).includes('残高の少ない順（設定した順番）'), '予測の凡例も、設定の順番');
+await op.click('.tabbar [data-tab="plan"]');
+await op.click('[data-action="h-bonus-open"]');
+await om.sheetOpen();
+await op.fill('#bn-amount', '20万');
+ok((await rowAmts(op)).join('/') === '30,000/80,000/90,000' && (await op.locator('.hb-bn-name').first().innerText()).includes('テストP社'), `ボーナスの入れ先も、残高の少ない順（P → Q → R）：${(await rowAmts(op)).join('/')}`);
+await op.click('#sheet [data-action="close-sheet"]');
+await op.click('[data-action="record-lump"]');
+await op.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(op);
+  ok(t.indexOf('テストP社') < t.indexOf('テストQ社') && t.includes('30,000円') && t.includes('70,000円'), `一括返済の記録の確認も、同じ順番：${t.slice(0, 120)}`);
+}
+await op.click('#modal [data-answer="yes"]');
+await op.waitForFunction(() => document.getElementById('modal').open && document.getElementById('modal').innerText.includes('完済しました'));
+await om.answer(false);
+{
+  const s = await om.stored();
+  ok(s.records.map((r) => `${r.debtId}:${r.amount}:${r.type}`).join(',') === 'd-p:30000:extra,d-q:70000:extra' && s.plan.lumpSum === 0, '記録：P 3万・Q 7万（追加の返済）。今ある余剰金は 0円に戻る');
+}
+await I5.context.close();
+
+step('I6 完済のお祝い（すべて完済）にも、解約の一言');
+{
+  const C = await newPage();
+  const cp = C.page;
+  const cm = mk(cp);
+  await openApp(cp, iData({ debts: [{ ...IP, balance: 5000, payment: 10000 }], borrows: [] }), { tab: 'records', waitToday: false });
+  await cp.waitForSelector('[data-action="add-record"]');
+  await cp.click('[data-action="add-record"]');
+  await cm.sheetOpen();
+  await cp.click('#record-form button[type="submit"]');
+  await cp.waitForFunction(() => document.getElementById('modal').open);
+  const t = await modalText(cp);
+  ok(t.includes('すべての会社を完済しました') && t.includes('解約がまだなら、ホームの「解約の手続き」から進められます。'), `全社完済のお祝いの最後：${t.slice(0, 90)}`);
+  await cm.answer(true);
+  await cp.click('.tabbar [data-tab="home"]');
+  ok((await closeItems(cp)).join('/') === 'テストP社', 'ホームに「解約の手続き」');
+  await C.context.close();
+}
+
+step('I7 バックアップ：書き出し（format 3）→ すべて消す → 読み込み で、全部が戻る');
+{
+  const doneRows = [
+    { debtId: 'd-q', amount: 80000, recordId: 'rec-bn' },
+    { debtId: 'd-r', amount: 60000, recordId: null },
+  ];
+  const recBn = { id: 'rec-bn', debtId: 'd-q', date: '2026-12-19', type: 'extra', amount: 80000, interest: 0, principal: 80000, balanceAfter: 0, createdAt: T0 };
+  const src = iData({
+    order: 'snowball',
+    borrows: [{ ...CAND, payWith: 'bonus', bonusId: 'bn-1' }],
+    records: [recBn],
+    bonuses: [bonusRec({ allocation: doneRows, setAside: [{ name: 'テストキャリア', amount: 20000, borrowId: 'b-cand' }] })],
+    debts: [IP, { ...IQ, balance: 0, closedAt: '2026-12-19' }, IR, IT],
+  });
+  const C = await newPage();
+  const bp = C.page;
+  const bm = mk(bp);
+  await openApp(bp, src, { tab: 'home', waitToday: false });
+  await bp.waitForSelector('#hb-bonus-plan');
+  await bp.click('[data-action="open-settings"]');
+  await bp.waitForSelector('#hb-bonus-settings');
+  const [dl] = await Promise.all([bp.waitForEvent('download'), bp.click('#sheet [data-action="export"]')]);
+  const file = join(OUT, 'backup-phase4.json');
+  await dl.saveAs(file);
+  const bk = readJson(file);
+  ok(bk.format === 3 && bk.data.bonuses.length === 1 && bk.data.habit.order === 'snowball' && bk.data.debts.find((d) => d.id === 'd-q').closedAt === '2026-12-19' && bk.data.bonuses[0].allocation[0].recordId === 'rec-bn', '書き出し：format 3。ボーナス・返す順番・解約日・結びつきが入っている');
+  await bp.click('#sheet [data-action="wipe"]');
+  await bm.answer(true);
+  ok((await bp.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kanzai-navi:')).length)) === 0, '消したあと、保存データは何も残らない');
+  ok((await bp.locator('#hb-bonus-plan').count()) === 0 && (await bp.locator('#hb-close').count()) === 0, '画面からも、ボーナスの計画・解約のカードが消える');
+  await bp.click('[data-action="open-settings"]');
+  await bp.waitForSelector('#hb-bonus-settings');
+  ok((await txt(bp, '#hb-bonus-settings')).includes('まだありません'), '空の状態：ボーナスの記録は「まだありません」');
+  await bp.setInputFiles('#import-file', file);
+  await bp.waitForFunction(() => document.getElementById('modal').open);
+  ok((await modalText(bp)).includes('ボーナスの記録 1件を読み込みます。'), '読み込みの確認に、ボーナスの記録の件数');
+  await bm.answer(true);
+  const back = await bm.stored();
+  const pick = (d) => JSON.stringify({ debts: d.debts, records: d.records, plan: d.plan, budget: d.budget, borrows: d.borrows, bonuses: d.bonuses, habit: d.habit });
+  ok(pick(back) === pick(bk.data), '読み込み後：会社・記録・家計・借り直し・ボーナス・設定（返す順番）が、書き出したときと全部同じ');
+  await bp.waitForSelector('#hb-bonus-plan');
+  ok((await txt(bp, '#hb-bonus-plan')).includes('あと 1社'), '画面も戻る：ボーナスの返済計画「あと 1社」');
+  await C.context.close();
+}
+
+step('I8 空の状態：会社なし・家計なし');
+{
+  const C = await newPage();
+  const ep = C.page;
+  await ep.goto(BASE);
+  await ep.waitForSelector('#app:not([hidden])');
+  await ep.waitForSelector('.view .card');
+  ok((await ep.locator('#hb-bonus-plan, #hb-close, #hb-streak').count()) === 0, '会社なし：ホームに新しいカードは出ない');
+  await ep.click('.tabbar [data-tab="plan"]');
+  await ep.waitForSelector('#hb-bonus-entry');
+  ok((await ep.locator('[data-action="h-bonus-open"]').isDisabled()) && (await txt(ep, '#hb-bonus-entry')).includes('返済中の会社がないので、使えません'), '会社なし：ボーナスの使い道は押せない。理由が書いてある');
+  await ep.click('.hb-od-note [data-action="open-settings"]');
+  await ep.waitForSelector('#hb-order-settings');
+  ok((await txt(ep, '#hb-bonus-settings')).includes('まだありません'), '会社なし：設定の「ボーナスの記録」は「まだありません」');
+  await C.context.close();
+  // 家計なし（会社だけ）：ボーナスの使い道は使える。後払いの候補は「ありません」
+  const D = await newPage();
+  const dp = D.page;
+  const dm = mk(dp);
+  const noBudget = iData({ borrows: [], debts: [IP, IQ] });
+  noBudget.budget.incomes = [];
+  noBudget.budget.fixed = [];
+  await openApp(dp, noBudget, { tab: 'plan', waitToday: false });
+  await dp.waitForSelector('#hb-bonus-entry');
+  await dp.click('[data-action="h-bonus-open"]');
+  await dm.sheetOpen();
+  await dp.fill('#bn-amount', '5万');
+  ok((await txt(dp, '#h-bonus-form')).includes('支払う日が今日以降の後払いは、ありません') && (await rowAmts(dp)).join('/') === '50,000/0', `家計なし：候補は「ありません」・入れ先は動く（${(await rowAmts(dp)).join('/')}）`);
+  await dp.click('#h-bonus-form button[type="submit"]');
+  await dm.sheetClosed();
+  ok((await dm.stored()).bonuses.length === 1, '家計なしでも、計画を保存できる');
+  await D.context.close();
+}
+
+step('J 見た目：ボーナス・解約・返す順番を幅393・360、ライト・ダークで（長い名前。目で確認する）');
+async function reviewBn(label, opts, width) {
+  const c = await newPage({ viewport: { width, height: 800 }, ...opts });
+  const p = c.page;
+  const mm = mk(p);
+  const small = (sel) => p.evaluate((q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length > 0).map((e) => ({ c: e.className || e.tagName, h: Math.round(e.getBoundingClientRect().height), w: Math.round(e.getBoundingClientRect().width) })).filter((r) => r.h < 44 || r.w < 44), sel);
+  const clipped = (sel) => p.evaluate((q) => [...document.querySelectorAll(q)].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName), sel);
+  const LP = { ...IP, name: LONGNAME };
+  const LQ = { ...IQ, name: LONGNAME.split('').reverse().join('') };
+  const LS = { ...IS, name: `${LONGNAME.slice(0, 29)}S` };
+  const cand = { ...CAND, source: LONGNAME, memo: 'メモ'.repeat(40) };
+  const plan = bonusRec({ setAside: [{ name: LONGNAME, amount: 30000, borrowId: null }], allocation: [{ debtId: 'd-p', amount: 30000, recordId: null }, { debtId: 'd-q', amount: 80000, recordId: null }] });
+  await openApp(p, iData({ debts: [LP, LQ, IR, LS, IT], borrows: [cand], bonuses: [plan] }), { tab: 'home', waitToday: false });
+  await p.waitForSelector('#hb-bonus-plan');
+  ok(await noOverflow(p), `${label}：ホームは横にはみ出さない`);
+  ok((await clipped('#hb-bonus-plan *, #hb-close *')).length === 0, `${label}：計画・解約のカードの文字が切れていない`);
+  ok((await small('#hb-bonus-plan .btn, #hb-close .btn, .debt.is-done .btn')).length === 0, `${label}：ホームのボタンは44px以上`);
+  await shot(`${label}-bn-home`, p);
+  await p.click('.tabbar [data-tab="plan"]');
+  ok((await noOverflow(p)) && (await small('#hb-bonus-entry .btn')).length === 0, `${label}：提案画面の入口：はみ出しなし・44px以上`);
+  await p.click('[data-action="h-bonus-open"]');
+  await mm.sheetOpen();
+  await p.fill('#bn-amount', '30万');
+  await p.check('input[data-bn-cand]');
+  await p.click('#bn-free-add');
+  await p.fill('#bn-f-name-0', LONGNAME);
+  await p.fill('#bn-f-amt-0', '12345');
+  ok(await noOverflow(p), `${label}：ボーナスのシートも横にはみ出さない`);
+  {
+    const sm = await small('#h-bonus-form .btn, #h-bonus-form .input, #h-bonus-form .hb-bn-cand, #h-bonus-form .hb-bn-carry, #h-bonus-form .icon-btn');
+    ok(sm.length === 0, `${label}：シートの入力欄・ボタン・チェックの行は44px以上${sm.length ? JSON.stringify(sm) : ''}`);
+    const cl = await clipped('#h-bonus-form .hb-bn-row, #h-bonus-form .hb-bn-body, #h-bonus-form .hb-bn-cand, #h-bonus-form .hb-bn-free, #h-bonus-form .hb-bn-avail, #h-bonus-form .hb-bn-line');
+    ok(cl.length === 0, `${label}：シートの文字が切れていない${cl.length ? cl.join(',') : ''}`);
+  }
+  await shot(`${label}-bn-sheet`, p, false);
+  await p.locator('#h-bonus-form button[type="submit"]').scrollIntoViewIfNeeded();
+  await shot(`${label}-bn-sheet-bottom`, p, false);
+  await p.click('#sheet [data-action="close-sheet"]');
+  await p.click('.tabbar [data-tab="home"]');
+  await p.locator('.hb-bn-prow [data-action="h-bonus-paid"]').first().click();
+  await mm.sheetOpen();
+  ok((await noOverflow(p)) && (await small('#h-paid-form .btn, #h-paid-form .input')).length === 0, `${label}：「返した」のシート：はみ出しなし・44px以上`);
+  await shot(`${label}-bn-paid`, p, false);
+  await p.click('#sheet [data-action="close-sheet"]');
+  await p.click('[data-action="open-settings"]');
+  await p.waitForSelector('#hb-order-settings');
+  await p.locator('#hb-order-settings').scrollIntoViewIfNeeded();
+  ok((await noOverflow(p)) && (await small('#hb-order-settings .hb-od-row, #hb-bonus-settings .icon-btn')).length === 0 && (await clipped('#hb-order-settings *, #hb-bonus-settings *')).length === 0, `${label}：設定の返す順番・ボーナスの記録：はみ出し・切れなし・44px以上`);
+  await shot(`${label}-bn-settings`, p, false);
+  await c.context.close();
+}
+await reviewBn('w393-light', {}, 393);
+await reviewBn('w393-dark', { colorScheme: 'dark' }, 393);
+await reviewBn('w360-light', {}, 360);
+await reviewBn('w360-dark', { colorScheme: 'dark' }, 360);
 
 console.log('\n---- コンソールのエラー・警告 ----');
 console.log(problems.length ? problems.join('\n') : '（なし）');

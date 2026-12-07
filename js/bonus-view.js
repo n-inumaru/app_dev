@@ -244,7 +244,7 @@ export function createBonusView({ getData, persist, rerender, reopenSettings, ad
   const payoffText = (s) => (!s.finished ? '50年以内に完済できません' : s.payoff ? ymText(s.payoff) : '完済済み');
 
   /** 入力のたびに、返済に回す額・入れ先・効果を描き直す（入力中の欄は、書き換えない） */
-  function refresh(form) {
+  function refresh(form, leaving = null) {
     const c = collect(form);
     const { plan } = c;
     const submitted = Boolean(form.dataset.submitted);
@@ -262,7 +262,10 @@ export function createBonusView({ getData, persist, rerender, reopenSettings, ad
       const r = plan.rows.find((x) => x.debtId === el.dataset.bnAmt);
       if (!r) return;
       if (el.dataset.manual !== '1' || el.value.trim() === '') {
-        if (document.activeElement !== el) el.value = num(r.amount);
+        if (document.activeElement !== el || el === leaving) {
+          el.value = num(r.amount);
+          delete el.dataset.manual; // 空にした行は、自動の額に戻る（手で直した印を外す）
+        }
       }
       const li = el.closest('.hb-bn-row');
       $('[data-bn-after]', li).innerHTML = `残高 ${yenText(r.balance)} → ${yenText(r.balanceAfter)}${r.paysOff ? ` <span class="tag good">${icon('check')}完済</span>` : ''}`;
@@ -704,5 +707,11 @@ export function createBonusView({ getData, persist, rerender, reopenSettings, ad
     return false;
   }
 
-  return { entryHtml, planCardHtml, closeCardHtml, settingsHtml, onAction, onSubmit, onInput, onChange: onInput };
+  /** 入力欄から離れたとき：空にした行は、自動の額に戻す */
+  function onFocusOut(t) {
+    const form = t.closest?.('#h-bonus-form');
+    if (form && t.matches?.('[data-bn-amt]')) refresh(form, t);
+  }
+
+  return { entryHtml, planCardHtml, closeCardHtml, settingsHtml, onAction, onSubmit, onInput, onChange: onInput, onFocusOut };
 }

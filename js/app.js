@@ -1426,6 +1426,9 @@ async function importBackup(file) {
   // 借り直しの記録の件数（読み込むものと、消えるもの）。format 1・2 のファイルには借り直しが入っていない
   if (parsed.format >= 3 && (next.borrows.length || data.borrows.length)) lines.push(`${borrowCountText(next.borrows)}を読み込みます。`);
   if (data.borrows.length) lines.push(`今の${borrowCountText(data.borrows)}は消えて、入れ替わります。`);
+  // ボーナスの記録の件数（読み込むものと、消えるもの）。format 1・2 のファイルには入っていない
+  if (parsed.format >= 3 && next.bonuses.length) lines.push(`ボーナスの記録 ${next.bonuses.length}件を読み込みます。`);
+  if (data.bonuses.length) lines.push(`今のボーナスの記録 ${data.bonuses.length}件は消えて、入れ替わります。`);
   if (parsed.format < 3 && data.borrows.length) lines.push('このファイルは古い形式で、借り直しの記録が入っていません。読み込むと、今の借り直しの記録は空になります。');
   // format 1 のファイルには家計が入っていない。読み込むと、今の家計も空になる
   if (parsed.format < 2 && budgetNow !== BUDGET_EMPTY_TEXT) lines.push('このファイルは古い形式で、家計のデータが入っていません。読み込むと、今の家計は空になります。');
@@ -1781,6 +1784,7 @@ function onChange(e) {
 function onFocusOut(e) {
   const t = e.target;
   if (t.matches?.('input[data-yen]')) t.value = yenInputValue(t.value);
+  bonusView.onFocusOut(t);
 }
 
 function onVisibility() {
