@@ -2812,6 +2812,196 @@ dialog::backdrop {
   transform: translate(-50%, 0);
 }
 
+/* ---- 1タップの記録・記録し忘れのお知らせ（家計「今月」の今日のカード。接頭辞 .qk-） ---- */
+
+.qk {
+  margin: 4px 0 14px;
+}
+
+.qk-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.qk-status-text {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.qk-status-text .icon {
+  width: 16px;
+  height: 16px;
+  margin-right: 6px;
+  vertical-align: -3px;
+}
+
+.qk-status .btn {
+  min-height: 44px;
+}
+
+/* 20時を過ぎても記録がないとき：赤にはしない。色の変化に加えて、アイコンと文字で伝える */
+.qk-status.is-late {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+.qk-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qk-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 56px;
+  padding: 8px 12px;
+  border: 1px solid var(--axis);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+}
+
+.qk-btn:active {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+
+.qk-name {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.qk-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.qk-sub {
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.qk-count {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.qk-more {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.qk-ask {
+  border-color: var(--accent);
+}
+
+.qk-ask-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qk-ask-btns .btn {
+  flex: 1 1 auto;
+}
+
+/* 「ボタンを編集」のシート */
+.qk-edit-hint {
+  margin: 0 0 16px;
+}
+
+.qk-row {
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid var(--axis);
+  border-radius: 12px;
+}
+
+.qk-row-head {
+  padding: 0 6px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.qk-row-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.qk-row-tools .btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+}
+
+.qk-row .field:last-child {
+  margin-bottom: 0;
+}
+
+/* ボタンつきのお知らせ（「取り消す」など）：押せる。ボタンは44px以上 */
+.toast.has-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 18px;
+  pointer-events: auto;
+}
+
+.toast-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toast-btn {
+  flex: none;
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.toast-btn:active {
+  opacity: 0.7;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

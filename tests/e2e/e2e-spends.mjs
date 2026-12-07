@@ -185,11 +185,12 @@ ok((await statValue('残り日数')) === '29日', '残り日数：29日（今日
 ok((await statValue('使った額')) === '12,300円', '使った額：12,300円（今日より先の 12/5 の 7,000円も入る）');
 ok((await statValue('余り')) === '167,700円', '余り：167,700円');
 ok((await page.locator('#today-left.is-neg').count()) === 0, '使いすぎていないので、赤くない');
-ok((await text('.today-card .hint')).includes('固定費（単価×回数）に入れたものは、出費として記録しなくて大丈夫'), '一言ヒント：固定費に入れたものは記録しなくてよい');
-ok((await text('.today-card .btn-primary')).includes('出費を記録'), '「出費を記録」ボタン');
+ok((await text('.today-card > .hint')).includes('固定費（単価×回数）に入れたものは、出費として記録しなくて大丈夫'), '一言ヒント：固定費に入れたものは記録しなくてよい');
+ok((await text('.today-card [data-action="b-spend-add"]')).includes('ほかの出費'), '「ほかの出費」ボタン（フェーズ2で「出費を記録」から名前を変えた）');
 {
-  const y = await page.evaluate(() => ({ btn: document.querySelector('[data-action="b-spend-add"]').getBoundingClientRect().bottom, today: document.querySelector('#today-left').getBoundingClientRect().bottom, vh: innerHeight }));
-  ok(y.today < y.vh && y.btn < y.vh, `スクロールしなくても「今日あと」（下端 ${Math.round(y.today)}）と記録ボタン（下端 ${Math.round(y.btn)}）が見える（画面の高さ ${y.vh}）`);
+  // フェーズ2：1タップのボタンを「今日あと」の下に置いたので、「ほかの出費」は少し下がる。1タップのボタン（毎日一番使う）が見えればよい
+  const y = await page.evaluate(() => ({ btn: document.querySelector('.qk-btn').getBoundingClientRect().bottom, today: document.querySelector('#today-left').getBoundingClientRect().bottom, vh: innerHeight }));
+  ok(y.today < y.vh && y.btn < y.vh, `スクロールしなくても「今日あと」（下端 ${Math.round(y.today)}）と1タップのボタン（下端 ${Math.round(y.btn)}）が見える（画面の高さ ${y.vh}）`);
 }
 
 step('出費の一覧：日ごと（新しい日が先）。日の合計つき');
@@ -396,7 +397,7 @@ ok((await page.locator('#today-left').count()) === 0 && (await page.locator('.to
 ok((await text('.today-card')).includes('「今日あと」は出しません'), '理由を一言で示す');
 ok((await statValue('使った額')) === '1,000円' && (await statValue('余り')) === '179,000円', '使った額 1,000円・余り 179,000円（18万−1,000）');
 ok((await text('#spend-list')).includes('12月26日（土）'), '一覧には、その日の出費が出る');
-ok((await text('.today-card .btn-primary')).includes('出費を記録'), 'この期間でも記録ボタンは使える');
+ok((await text('.today-card [data-action="b-spend-add"]')).includes('ほかの出費'), 'この期間でも記録ボタンは使える');
 await shot('w393-light-month-next', page);
 // 片づける
 await page.click('#spend-list .brow');

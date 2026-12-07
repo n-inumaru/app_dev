@@ -52,7 +52,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '1.3.3';
+const APP_VERSION = '1.4.0';
 const RELOCK_AFTER_MS = 60 * 1000; // アプリから離れて1分でロック
 const TITLES = { home: '完済ナビ', plan: '返し方の提案', forecast: '完済の予測', records: '返済の記録', budget: '家計' };
 
@@ -97,8 +97,35 @@ const budgetView = createBudgetView({ getData: () => data, persist, rerender: ()
 // 画面の描き分け
 // =====================================================================
 
+/**
+ * 連続日数の数え始めの日（habit.since）：家計の「今月」を（この機能が入ってから）初めて開いた日を入れる（設計書「3.3」）。
+ * 起動のたびには入れない（「すべてのデータを消す」のあとに、保存データが勝手にできてしまうため）。
+ * 昨日の出費は？のカードは、この日より後の日だけ出す（数え始める前の日は聞かない）
+ */
+function ensureHabitSince() {
+  if (data.habit.since) return;
+  data.habit.since = todayISO();
+  persist({ touch: false });
+}
+
+/**
+ * ホーム画面のアイコンの長押しメニュー「出費を記録」（./?open=spend）から開いたとき：ロックを解除したあと、家計の「今月」を開く。
+ * URL の ?open=spend は、起動時に覚えて消す（読み込み直しのたびに開かないように）
+ */
+let launchTarget = new URLSearchParams(location.search).get('open');
+if (launchTarget) history.replaceState(null, '', location.pathname + location.hash);
+
+function applyLaunchTarget() {
+  if (launchTarget !== 'spend') return;
+  launchTarget = null;
+  ui.tab = 'budget';
+  setPref('tab', 'budget');
+  budgetView.showMonth();
+}
+
 function render() {
   if (ui.locked) return;
+  applyLaunchTarget();
   $('#page-title').textContent = TITLES[ui.tab];
   for (const b of $$('.tabbar [data-tab]')) {
     if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page');
@@ -114,6 +141,7 @@ function render() {
     drawForecastChart();
   } else if (ui.tab === 'budget') {
     budgetView.closePeriods(); // 終わった期間の結果を確定する
+    ensureHabitSince(); // 家計を初めて開いた日から、数え始める
     view.innerHTML = budgetView.html();
     budgetView.afterRender();
   } else view.innerHTML = viewRecords();

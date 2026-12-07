@@ -24,9 +24,10 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
  * @param {() => object} deps.currentPeriod    今見ている期間
  * @param {(message?: string, opts?: {keep?: boolean}) => boolean} deps.commit   家計のデータの保存（keep なら、シートを閉じない）
  * @param {() => void} deps.rerender
+ * @param {object} deps.quick  1タップの記録と記録し忘れのお知らせ（js/budget-quick.js）。今日のカードに組み込む
  * @param {object} deps.kit   budget-view.js と共有する表示の部品
  */
-export function createSpendsView({ getData, currentPeriod, commit, rerender, kit }) {
+export function createSpendsView({ getData, currentPeriod, commit, rerender, quick, kit }) {
   const { textField, readYen, md, money, moneyYen, brow, shares, pctText, nowISO, refreshForm, calmEnter } = kit;
 
   // 「もっと見る」で増やした件数（見ている期間ごと。期間を変えたら100件に戻る）
@@ -82,11 +83,13 @@ export function createSpendsView({ getData, currentPeriod, commit, rerender, kit
       stats = [spentStat, leftStat].join('');
     }
 
+    // 昨日の出費は？（カード）→ 今日のカード：今日あと → 記録の状況・1タップのボタン・「ほかの出費」 → 使った額など
     return `
+    ${quick.askHtml()}
     <section class="card today-card" id="today-card">
       ${top}
+      ${quick.blockHtml()}
       <div class="stats">${stats}</div>
-      <button type="button" class="btn btn-primary btn-block mt-12" data-action="b-spend-add">${icon('plus')}出費を記録</button>
       <p class="hint">昼食など、固定費（単価×回数）に入れたものは、出費として記録しなくて大丈夫です。</p>
     </section>`;
   }
@@ -177,7 +180,8 @@ export function createSpendsView({ getData, currentPeriod, commit, rerender, kit
       </div>
     </div>`;
 
-  function openSpendForm(id) {
+  /** prefill＝新しい出費の初期値（1タップのボタン・昨日のカードから：メモ・カテゴリ・日付）。金額の欄にカーソルは入れない */
+  function openSpendForm(id, prefill = {}) {
     const b = getData().budget;
     const s = id ? b.spends.find((x) => x.id === id) : null;
     if (id && !s) return;
@@ -185,17 +189,18 @@ export function createSpendsView({ getData, currentPeriod, commit, rerender, kit
       toast(`出費は${num(BUDGET_LIMITS.spends)}件までです。古い出費を消してください`);
       return;
     }
+    const category = s ? (s.category ?? '') : SPEND_CATEGORIES.some((c) => c.key === prefill.category) ? prefill.category : '';
     openSheet(`
     ${sheetHead(s ? '出費を編集' : '出費を記録')}
-    <form id="b-spend-form" class="bform" novalidate data-id="${esc(id || '')}" data-category="${esc(s?.category ?? '')}">
+    <form id="b-spend-form" class="bform" novalidate data-id="${esc(id || '')}" data-category="${esc(category)}">
       ${yenField('sp-amount', '金額', s ? num(s.amount) : '')}
       <label class="field">
         <span class="field-label">日付</span>
-        <input class="input input-text" type="date" id="sp-date" value="${esc(s?.date ?? todayISO())}">
+        <input class="input input-text" type="date" id="sp-date" value="${esc(s?.date ?? (isValidISO(prefill.date) ? prefill.date : todayISO()))}">
         <span class="field-error" id="sp-date-err"></span>
       </label>
-      ${catChips(s?.category ?? '')}
-      ${textField('sp-memo', 'メモ（任意）', s?.memo ?? '', '例：スーパー', BUDGET_LIMITS.memoLen)}
+      ${catChips(category)}
+      ${textField('sp-memo', 'メモ（任意）', s?.memo ?? prefill.memo ?? '', '例：スーパー', BUDGET_LIMITS.memoLen)}
       <p class="spend-status" id="sp-status" role="status" aria-live="polite"></p>
       <button type="submit" class="btn btn-primary btn-block">${s ? '保存する' : '記録する'}</button>
       ${
@@ -231,6 +236,7 @@ export function createSpendsView({ getData, currentPeriod, commit, rerender, kit
     const s = id ? b.spends.find((x) => x.id === id) : null;
     if (s) Object.assign(s, { date: v.date, amount: v.amount, category: v.category, memo: v.memo });
     else b.spends.push({ id: uid(), date: v.date, amount: v.amount, category: v.category, memo: v.memo, createdAt: nowISO() });
+    b.zeroDays = b.zeroDays.filter((d) => d !== v.date); // 出費を記録した日の「0円の日」は消す
     const inThis = periodOf(b.settings, v.date).key === currentPeriod().key;
     const note = inThis ? '' : `（${md(v.date)}は、別の期間です）`;
     if (!keep) {
@@ -302,6 +308,8 @@ export function createSpendsView({ getData, currentPeriod, commit, rerender, kit
     listHtml,
     categoryHtml,
     onAction,
+    /** 出費の記録シートを開く（1タップのボタン・昨日のカードから）。prefill＝{ memo, category, date } */
+    open: (prefill) => openSpendForm(null, prefill),
     /** budget-view.js の FORMS に登録するフォームの設定 */
     form: { read: readSpendForm, submit: (form) => submitSpend(form, false), ids: ['sp-amount', 'sp-date'] },
   };

@@ -17,6 +17,7 @@ export function setupDialogs() {
     if (!sheet.open) sheet.innerHTML = '';
   });
   trackKeyboard();
+  setupToast();
 }
 
 /**
@@ -287,10 +288,36 @@ export function askPin({ title, subtitle = '', validate }) {
 // ---- お知らせ（トースト） ----
 
 let toastSeq = 0;
-export function toast(text, ms = 2800) {
+let toastAction = null; // いま出ているトーストのボタンを押したときの動き
+
+function hideToast(el) {
+  el.classList.remove('show');
+  setTimeout(() => {
+    try {
+      if (!el.classList.contains('show') && el.matches(':popover-open')) el.hidePopover();
+    } catch {
+      /* 何もしない */
+    }
+  }, 250);
+}
+
+/**
+ * 下から出る短いお知らせ。
+ * toast('保存しました')・toast('保存しました', 4000)（今までの呼び方）に加えて、
+ * toast('500円を記録しました', { action: '取り消す', onAction: () => {...}, ms: 5000 }) で、押せるボタンを付けられる。
+ * ボタンを押すと、お知らせはすぐ消えて onAction が呼ばれる。ボタンのあるお知らせは、画面を操作できるように、押せる状態になる。
+ */
+export function toast(text, opts = 2800) {
+  const { ms = 2800, action = '', onAction = null } = typeof opts === 'number' ? { ms: opts } : opts || {};
   const el = byId('toast');
   const seq = ++toastSeq;
-  el.textContent = text;
+  toastAction = action && onAction ? onAction : null;
+  el.classList.toggle('has-action', Boolean(toastAction));
+  if (toastAction) {
+    el.innerHTML = `<span class="toast-text">${esc(text)}</span><button type="button" class="toast-btn" data-toast-action>${esc(action)}</button>`;
+  } else {
+    el.textContent = text;
+  }
   el.classList.remove('show');
   try {
     if (el.matches(':popover-open')) el.hidePopover();
@@ -301,13 +328,20 @@ export function toast(text, ms = 2800) {
   requestAnimationFrame(() => el.classList.add('show'));
   setTimeout(() => {
     if (seq !== toastSeq) return;
-    el.classList.remove('show');
-    setTimeout(() => {
-      try {
-        if (seq === toastSeq && el.matches(':popover-open')) el.hidePopover();
-      } catch {
-        /* 何もしない */
-      }
-    }, 250);
+    toastAction = null;
+    hideToast(el);
   }, ms);
+}
+
+/** トーストのボタンを押したときの動き（一度だけ準備する） */
+function setupToast() {
+  const el = byId('toast');
+  el.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-toast-action]')) return;
+    const fn = toastAction;
+    toastAction = null;
+    toastSeq += 1; // 消えるのを待っているタイマーを無効にする
+    hideToast(el);
+    fn?.();
+  });
 }

@@ -25,6 +25,7 @@ import { BUDGET_LIMITS, getPref, setPref, uid } from './storage.js';
 import { icon } from './icons.js';
 import { closeSheet, confirmDialog, openSheet, setError, sheetHead, toast, yenField } from './ui.js';
 import { createSpendsView } from './budget-spends.js';
+import { createQuickView } from './budget-quick.js';
 import { createHistoryView } from './budget-history.js';
 import { createWhatIfView } from './budget-whatif.js';
 
@@ -170,16 +171,17 @@ export function createBudgetView({ getData, persist, rerender }) {
 
   /**
    * 家計のデータを変えたあとの保存。最初に保存した日（since）を入れ、終わった期間の履歴も直す
-   * （確定した期間の出費を変えたときは、その期の使った額と余りが作り直される）。keep なら、シートを閉じない（出費の「続けて入力」）
+   * （確定した期間の出費を変えたときは、その期の使った額と余りが作り直される）。keep なら、シートを閉じない（出費の「続けて入力」）。
+   * toast＝お知らせの付け足し（{ action: '取り消す', onAction, ms }。1タップの記録の取り消し用。js/ui.js の toast を見る）
    */
-  function commit(message, { keep = false } = {}) {
+  function commit(message, { keep = false, toast: toastOpts } = {}) {
     const b = getData().budget;
     if (!b.settings.since) b.settings.since = todayISO();
     applyClosedPeriods();
     if (!persist()) return false;
     if (!keep) closeSheet();
     rerender();
-    if (message) toast(message);
+    if (message) toast(message, toastOpts);
     return true;
   }
 
@@ -396,12 +398,24 @@ export function createBudgetView({ getData, persist, rerender }) {
 
   const overrideTag = '<span class="tag accent">この期間だけ変更</span>';
 
+  // 1タップの記録と、記録し忘れのお知らせ。今日のカードに組み込まれる。ファイルは js/budget-quick.js
+  // （出費のシートを開くときは、下で作る spends を呼ぶ。呼ばれるのは画面を操作したときなので、作られたあと）
+  const quick = createQuickView({
+    getData,
+    currentPeriod,
+    commit,
+    rerender,
+    openSpend: (prefill) => spends.open(prefill),
+    kit: { readYen, md, textField, refreshForm, calmEnter },
+  });
+
   // 出費の画面（今日あと・記録・一覧・カテゴリ別）。ファイルは js/budget-spends.js
   const spends = createSpendsView({
     getData,
     currentPeriod,
     commit,
     rerender,
+    quick,
     kit: { textField, readYen, md, money, moneyYen, brow, shares, pctText, nowISO, refreshForm, calmEnter },
   });
 
@@ -605,6 +619,7 @@ export function createBudgetView({ getData, persist, rerender }) {
     'b-fixed-form': { read: readFixedForm, submit: submitFixed, ids: ['bx-name', 'bx-amount', 'bx-days', 'bx-count', 'bx-ov'], preview: updateFixedPreview },
     'b-savings-form': { read: readSavingsForm, submit: submitSavings, ids: ['bs-value'], preview: updateSavingsPreview },
     'b-spend-form': spends.form,
+    'b-quick-form': quick.form,
     ...whatifView.forms,
   };
 
@@ -1050,6 +1065,14 @@ export function createBudgetView({ getData, persist, rerender }) {
     window.scrollTo(0, 0);
   }
 
+  /** 「今月」を、今の期間で開く（ホーム画面のアイコンの「出費を記録」から。描き直しは呼ぶ側） */
+  function showMonth() {
+    if (state.sub !== 'month') historyView.reset();
+    state.sub = 'month';
+    state.offset = 0;
+    setPref('budget-tab', 'month');
+  }
+
   /** @returns {boolean} この操作を処理したら true */
   function onAction(btn) {
     const id = btn.dataset.id;
@@ -1125,7 +1148,7 @@ export function createBudgetView({ getData, persist, rerender }) {
         return true;
       }
       default:
-        return spends.onAction(btn) || historyView.onAction(btn) || whatifView.onAction(btn);
+        return quick.onAction(btn) || spends.onAction(btn) || historyView.onAction(btn) || whatifView.onAction(btn);
     }
   }
 
@@ -1159,5 +1182,5 @@ export function createBudgetView({ getData, persist, rerender }) {
     return true;
   }
 
-  return { html, afterRender, onAction, onSubmit, onInput, onChange: onInput, closePeriods };
+  return { html, afterRender, onAction, onSubmit, onInput, onChange: onInput, closePeriods, showMonth };
 }
