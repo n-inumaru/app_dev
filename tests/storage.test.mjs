@@ -1,9 +1,9 @@
 // 保存データの検証（sanitize）とバックアップのテスト。実行：npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BACKUP_FORMAT, BUDGET_LIMITS, emptyBudget, emptyData, loadData, makeBackup, readBackup, saveData, sanitizeBudget, sanitizeData } from '../js/storage.js';
+import { BACKUP_FORMAT, BUDGET_LIMITS, HABIT_LIMITS, cascadeDeleteBonus, cascadeDeleteBorrow, cascadeDeleteDebt, cascadeDeleteRecord, countDebtLinks, emptyBudget, emptyData, emptyHabit, initialLaterSources, initialQuick, loadData, makeBackup, readBackup, saveData, sanitizeBudget, sanitizeData, sanitizeHabit } from '../js/storage.js';
 import { FIXED_CATEGORIES, SPEND_CATEGORIES } from '../js/budget.js';
-import { debt, deepFreeze, entry, fixed, income, NOW, resetIds, scenario, spend } from './fixtures.mjs';
+import { bonusRecord, debt, deepFreeze, entry, fixed, income, later, loan, NOW, resetIds, scenario, spend } from './fixtures.mjs';
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -14,6 +14,13 @@ function fullData() {
   data.budget.overrides['2026-11-25'] = { income: { [bonus.id]: 550000 }, fixed: { [rent.id]: 82000 }, uses: { [lunch.id]: 20 } };
   data.budget.snapshots['2026-10-23'] = { start: '2026-10-23', end: '2026-11-24', income: 250000, fixed: 100000, savings: 20000, extra: 5000, free: 125000, spent: 130000, leftover: -5000, closedAt: NOW };
   data.records = [];
+  // 習慣づくり（format 3）
+  const [a] = data.debts;
+  data.borrows = [loan({ debtId: a.id, date: '2026-12-02', amount: 20000, memo: 'テストの借入' }), later({ date: '2026-12-03', amount: 4000, dueDate: '2027-01-31' })];
+  data.bonuses = [bonusRecord({ date: '2026-12-10', amount: 300000, setAside: [{ name: 'テストの予備', amount: 30000, borrowId: null }, { name: 'キャリア決済', amount: 4000, borrowId: data.borrows[1].id }], allocation: [{ debtId: a.id, amount: 100000, recordId: null }] })];
+  data.habit = { since: '2026-12-01', celebrated: 7, order: 'snowball', laterSources: [{ id: 'later-x', name: 'テスト後払い', payDay: 10 }] };
+  data.budget.quick = [{ id: 'q1', label: 'テスト', amount: 500, category: 'food' }, { id: 'q2', label: '金額なし', amount: null, category: '' }];
+  data.budget.zeroDays = ['2026-12-04', '2026-12-06'];
   return data;
 }
 
@@ -28,6 +35,13 @@ test('初期値：家計（budget）は空で、給料日25日・前倒しON・�
     overrides: {},
     spends: [],
     snapshots: {},
+    quick: [
+      { id: 'quick-konbini', label: 'コンビニ', amount: null, category: 'food' },
+      { id: 'quick-drink', label: '飲み物', amount: null, category: 'food' },
+      { id: 'quick-dinner', label: '夕飯', amount: null, category: 'food' },
+      { id: 'quick-party', label: '飲み会', amount: null, category: 'social' },
+    ],
+    zeroDays: [],
   });
   assert.deepEqual(emptyData().budget, emptyBudget());
   assert.notEqual(emptyBudget(), emptyBudget()); // 毎回新しいもの（使い回さない）
@@ -320,25 +334,27 @@ test('金額の上限は10億円まで', () => {
 
 // ---------------- バックアップ ----------------
 
-test('バックアップ：format 2。家計を含み、ロックの設定・保存時の情報（meta）は含まない', () => {
-  assert.equal(BACKUP_FORMAT, 2);
+test('バックアップ：format 3。家計・借り直し・ボーナス・習慣の設定を含み、ロックの設定・保存時の情報（meta）は含まない', () => {
+  assert.equal(BACKUP_FORMAT, 3);
   const data = fullData();
   const obj = JSON.parse(makeBackup(data));
   assert.equal(obj.app, 'kanzai-navi');
-  assert.equal(obj.format, 2);
-  assert.deepEqual(Object.keys(obj.data).sort(), ['budget', 'debts', 'plan', 'records']);
+  assert.equal(obj.format, 3);
+  assert.deepEqual(Object.keys(obj.data).sort(), ['bonuses', 'borrows', 'budget', 'debts', 'habit', 'plan', 'records']);
   assert.deepEqual(obj.data.budget, data.budget);
   assert.ok(!/passcode|passkey|credential|lock|salt|hash/i.test(makeBackup(data).replace(/"app": "kanzai-navi"/, '')));
 });
 
 test('バックアップ：書き出して読み込むと、同じ家計・借入に戻る', () => {
-  const data = fullData();
-  data.debts = [debt({ name: 'テストA社' })];
+  const data = fullData(); // 会社は scenario() の2社（借入・ボーナスの記録がその会社を指している）
   data.plan = { lumpSum: 30000, monthlyExtra: 5000 };
   const read = readBackup(makeBackup(data));
-  assert.equal(read.format, 2); // 画面が「format 1 のファイルには家計が入っていない」と知らせるのに使う
+  assert.equal(read.format, 3); // 画面が「format 1 のファイルには家計が入っていない」と知らせるのに使う
   const back = read.data;
   assert.deepEqual(back.budget, data.budget);
+  assert.deepEqual(back.borrows, data.borrows);
+  assert.deepEqual(back.bonuses, data.bonuses);
+  assert.deepEqual(back.habit, data.habit);
   assert.deepEqual(back.debts, data.debts);
   assert.deepEqual(back.plan, data.plan);
 });
@@ -366,8 +382,8 @@ test('バックアップ：format の数字がないファイルも読める（�
   assert.deepEqual(r.data.budget, emptyBudget());
 });
 
-test('バックアップ：新しい format（3以上）・別のアプリ・壊れたファイルは、わかる言葉のエラーにする', () => {
-  assert.throws(() => readBackup(JSON.stringify({ app: 'kanzai-navi', format: 3, data: {} })), /新しいバージョン/);
+test('バックアップ：新しい format（4以上）・別のアプリ・壊れたファイルは、わかる言葉のエラーにする', () => {
+  assert.throws(() => readBackup(JSON.stringify({ app: 'kanzai-navi', format: 4, data: {} })), /新しいバージョン/);
   assert.throws(() => readBackup(JSON.stringify({ app: 'other', format: 2, data: {} })), /完済ナビのバックアップファイルではありません/);
   assert.throws(() => readBackup(JSON.stringify({ app: 'kanzai-navi', format: 2 })), /完済ナビのバックアップファイルではありません/);
   assert.throws(() => readBackup('これはJSONではない'), /読み取れませんでした/);
@@ -420,4 +436,384 @@ test('今まで保存されていたデータ（家計なし）を読んでも�
     assert.equal(d.debts[0].name, 'テストA社');
     assert.deepEqual(d.budget, emptyBudget());
   });
+});
+
+// =====================================================================
+// 習慣づくり（format 3）：会社の closedAt・borrows・bonuses・habit・家計の quick／zeroDays
+// =====================================================================
+
+/** 会社 A・B と、その id を持つデータ（検証の入口に渡す、生のデータ） */
+function rawWithDebts(extra = {}) {
+  resetIds();
+  const a = debt({ id: 'dA', name: 'テストA社', balance: 50000 });
+  const b = debt({ id: 'dB', name: 'テストB社', balance: 0, startBalance: 80000 });
+  return { debts: [a, b], records: [], plan: {}, ...extra };
+}
+
+test('初期値：習慣の設定は「おすすめ」の順番・数え始めなし・後払いの名前3つ。1タップの初期ボタンは金額なし', () => {
+  const h = emptyHabit();
+  assert.deepEqual(h, { since: null, celebrated: 0, order: 'recommended', laterSources: initialLaterSources() });
+  assert.deepEqual(h.laterSources.map((s) => s.name), ['キャリア決済', '後払いサービス', 'カードの分割・リボ']);
+  assert.ok(h.laterSources.every((s) => s.payDay === 0 && /^[A-Za-z0-9_-]+$/.test(s.id)));
+  assert.equal(initialQuick().length, 4);
+  assert.deepEqual(initialQuick().map((q) => q.label), ['コンビニ', '飲み物', '夕飯', '飲み会']);
+  assert.ok(initialQuick().every((q) => q.amount === null)); // ユーザーの金額を作らない
+  assert.deepEqual(initialQuick().map((q) => q.category), ['food', 'food', 'food', 'social']);
+  const d = emptyData();
+  assert.deepEqual([d.borrows, d.bonuses, d.habit], [[], [], emptyHabit()]);
+  assert.notEqual(emptyHabit().laterSources, emptyHabit().laterSources); // 毎回新しいもの
+});
+
+test('古いデータ（借り直し・ボーナス・習慣・quick がない）を読むと、空と初期値になり、ほかはそのまま', () => {
+  const raw = rawWithDebts({ budget: { settings: { payday: 15 }, spends: [spend({ amount: 100 })] } });
+  const d = sanitizeData(raw);
+  assert.deepEqual(d.borrows, []);
+  assert.deepEqual(d.bonuses, []);
+  assert.deepEqual(d.habit, emptyHabit());
+  assert.deepEqual(d.budget.quick, initialQuick());
+  assert.deepEqual(d.budget.zeroDays, []);
+  assert.equal(d.budget.settings.payday, 15);
+  assert.equal(d.budget.spends.length, 1);
+  assert.equal(d.debts.length, 2);
+  assert.ok(d.debts.every((x) => x.closedAt === null));
+});
+
+test('正しい習慣のデータは、そのまま通る（往復しても同じ）', () => {
+  const data = fullData();
+  const once = sanitizeData(clone(data));
+  for (const k of ['debts', 'borrows', 'bonuses', 'habit']) assert.deepEqual(once[k], data[k], k);
+  assert.deepEqual(sanitizeData(clone(once)), { ...once, meta: once.meta });
+});
+
+test('会社の解約した日（closedAt）：残高0の会社だけ。日付の形が正しいものだけ', () => {
+  const raw = rawWithDebts();
+  raw.debts = [
+    debt({ id: 'd1', name: 'テスト1', balance: 0, closedAt: '2026-12-05' }),
+    debt({ id: 'd2', name: 'テスト2', balance: 100, closedAt: '2026-12-05' }), // 残高があるのに解約済み → 外す
+    debt({ id: 'd3', name: 'テスト3', balance: 0, closedAt: '2026-02-30' }),
+    debt({ id: 'd4', name: 'テスト4', balance: 0, closedAt: 20261205 }),
+    debt({ id: 'd5', name: 'テスト5', balance: 0 }),
+  ];
+  delete raw.debts[4].closedAt;
+  assert.deepEqual(sanitizeData(raw).debts.map((d) => d.closedAt), ['2026-12-05', null, null, null, null]);
+});
+
+test('1タップのボタン：金額なし・0円・壊れた金額は「金額なし」、名前は10字まで、8個まで、カテゴリは一覧にあるものだけ', () => {
+  const q = (o) => ({ id: undefined, label: 'テスト', amount: 500, category: 'food', ...o });
+  const b = sanitizeBudget(
+    {
+      quick: [
+        q({ id: 'q1' }),
+        q({ id: 'q2', amount: null }),
+        q({ id: 'q3', amount: 0 }),
+        q({ id: 'q4', amount: -5 }),
+        q({ id: 'q5', amount: 1.5 }),
+        q({ id: 'q6', amount: '700' }),
+        q({ id: 'q7', label: 'あ'.repeat(30), category: 'nope' }),
+        q({ id: 'q8', label: '   ' }), // 名前がない → 捨てる
+        null,
+        'x',
+        q({ id: 'q9' }),
+        q({ id: 'q10' }),
+        q({ id: 'q11' }),
+      ],
+    },
+    NOW,
+  );
+  assert.equal(b.quick.length, 8); // 捨てた行は数えず、8個まで
+  assert.deepEqual(b.quick.slice(0, 7).map((x) => x.amount), [500, null, null, null, null, 700, 500]);
+  assert.equal(b.quick[6].label, 'あ'.repeat(10));
+  assert.equal(b.quick[6].category, '');
+  assert.equal(b.quick[0].id, 'q1');
+});
+
+test('1タップのボタン：配列でなければ初期の4つ。配列なら、空でも（ユーザーが全部消した状態）そのまま', () => {
+  assert.deepEqual(sanitizeBudget({}, NOW).quick, initialQuick());
+  assert.deepEqual(sanitizeBudget({ quick: 'x' }, NOW).quick, initialQuick());
+  assert.deepEqual(sanitizeBudget({ quick: null }, NOW).quick, initialQuick());
+  assert.deepEqual(sanitizeBudget({ quick: [] }, NOW).quick, []);
+  assert.deepEqual(sanitizeBudget({ quick: [null, 'x'] }, NOW).quick, []);
+});
+
+test('出費0円の日：実在する日付だけ。重なりを除いて日付順。2000件を超えたら新しい方を残す', () => {
+  const b = sanitizeBudget({ zeroDays: ['2026-12-06', '2026-12-04', '2026-12-06', '2026-02-30', 'x', 5, null, '2026/12/05'] }, NOW);
+  assert.deepEqual(b.zeroDays, ['2026-12-04', '2026-12-06']);
+  assert.deepEqual(sanitizeBudget({ zeroDays: 'x' }, NOW).zeroDays, []);
+  const many = Array.from({ length: 2100 }, (_, i) => new Date(Date.UTC(2000, 0, 1 + i)).toISOString().slice(0, 10));
+  const c = sanitizeBudget({ zeroDays: many }, NOW);
+  assert.equal(c.zeroDays.length, HABIT_LIMITS.zeroDays);
+  assert.equal(c.zeroDays.at(-1), many.at(-1)); // 新しい方が残る
+  assert.ok(!c.zeroDays.includes(many[0]));
+});
+
+test('習慣の設定：数え始め・お祝い済み・順番。使えない値は初期値に戻す', () => {
+  assert.deepEqual(sanitizeHabit({ since: '2026-12-01', celebrated: 30, order: 'snowball', laterSources: [] }), { since: '2026-12-01', celebrated: 30, order: 'snowball', laterSources: [] });
+  const bad = sanitizeHabit({ since: '2026-02-30', celebrated: -1, order: 'weird' });
+  assert.deepEqual([bad.since, bad.celebrated, bad.order], [null, 0, 'recommended']);
+  assert.equal(sanitizeHabit({ celebrated: 1.5 }).celebrated, 0);
+  assert.equal(sanitizeHabit({ order: 'avalanche' }).order, 'avalanche');
+  for (const x of [null, undefined, 'x', 5, []]) assert.deepEqual(sanitizeHabit(x), emptyHabit());
+});
+
+test('後払いの名前：配列でなければ初期の3つ。配列なら（空でも）そのまま。名前なしは捨て、支払う日は0〜31、10個まで', () => {
+  assert.deepEqual(sanitizeHabit({}).laterSources, initialLaterSources());
+  assert.deepEqual(sanitizeHabit({ laterSources: 'x' }).laterSources, initialLaterSources());
+  const s = sanitizeHabit({
+    laterSources: [
+      { id: 'a', name: '  テスト後払い  ', payDay: 27 },
+      { id: 'b', name: 'テスト2', payDay: 32 }, // 範囲外 → 月末（0）
+      { id: 'c', name: 'テスト3', payDay: 'x' },
+      { id: 'd', name: '', payDay: 5 },
+      { id: 'a', name: 'テスト4', payDay: 31 }, // id の重なり → 新しい id
+      null,
+      'x',
+      ...Array.from({ length: 12 }, (_, i) => ({ id: `z${i}`, name: `テスト${i + 10}`, payDay: 1 })),
+    ],
+  }).laterSources;
+  assert.equal(s.length, 10);
+  assert.deepEqual(s.slice(0, 3).map((x) => [x.name, x.payDay]), [['テスト後払い', 27], ['テスト2', 0], ['テスト3', 0]]);
+  assert.equal(new Set(s.map((x) => x.id)).size, 10);
+});
+
+test('借り直しの記録：会社が見つからない借入・名前のない後払い・種類不明・金額0・日付が壊れた行は捨てる', () => {
+  const raw = rawWithDebts();
+  raw.borrows = [
+    loan({ id: 'ok-loan', debtId: 'dA', amount: 10000 }),
+    loan({ debtId: 'ghost' }), // 会社がない
+    loan({ debtId: undefined }),
+    later({ id: 'ok-later', source: 'テスト後払い' }),
+    later({ source: '   ' }),
+    later({ source: undefined }),
+    { ...later(), kind: 'weird' },
+    { ...later(), kind: undefined },
+    loan({ debtId: 'dA', amount: 0 }),
+    loan({ debtId: 'dA', amount: -1 }),
+    loan({ debtId: 'dA', amount: 1.5 }),
+    loan({ debtId: 'dA', amount: BUDGET_LIMITS.yen + 1 }),
+    loan({ debtId: 'dA', date: '2026-02-30' }),
+    loan({ debtId: 'dA', date: 20261205 }),
+    null,
+    'x',
+    [],
+  ];
+  assert.deepEqual(sanitizeData(raw).borrows.map((b) => b.id), ['ok-loan', 'ok-later']);
+});
+
+test('借り直しの記録：借入には会社だけ・後払いには名前と支払う日だけが入る（形がそろう）', () => {
+  const raw = rawWithDebts();
+  raw.borrows = [
+    loan({ id: 'l1', debtId: 'dA', source: 'いらない', dueDate: '2027-01-01', payWith: 'bonus', bonusId: 'zzz', memo: '  メモ  ' }),
+    later({ id: 'p1', debtId: 'dA', source: '  テスト後払い  ' }),
+  ];
+  const [l, p] = sanitizeData(raw).borrows;
+  assert.deepEqual([l.kind, l.debtId, l.source, l.dueDate, l.payWith, l.bonusId, l.memo], ['loan', 'dA', '', null, 'budget', null, 'メモ']);
+  assert.deepEqual([p.kind, p.debtId, p.source, p.dueDate], ['later', null, 'テスト後払い', '2027-01-05']);
+});
+
+test('後払いの支払う日：壊れていたら買った月の翌月のその日、買った日より前なら買った日に直す', () => {
+  const raw = rawWithDebts();
+  raw.borrows = [
+    later({ id: 'a', date: '2026-12-31', dueDate: undefined }),
+    later({ id: 'b', date: '2026-12-10', dueDate: '2026-02-30' }),
+    later({ id: 'c', date: '2026-12-10', dueDate: '2026-12-01' }),
+    later({ id: 'd', date: '2026-12-10', dueDate: '2026-12-10' }),
+  ];
+  assert.deepEqual(sanitizeData(raw).borrows.map((b) => b.dueDate), ['2027-01-31', '2027-01-10', '2026-12-10', '2026-12-10']);
+});
+
+test('ボーナスから払う後払い：そのボーナスがあるときだけ。なければ家計の固定費に戻す', () => {
+  const raw = rawWithDebts();
+  raw.borrows = [
+    later({ id: 'x1', payWith: 'bonus', bonusId: 'bn1' }),
+    later({ id: 'x2', payWith: 'bonus', bonusId: 'ghost' }),
+    later({ id: 'x3', payWith: 'bonus', bonusId: null }),
+    later({ id: 'x4', payWith: 'weird' }),
+  ];
+  raw.bonuses = [bonusRecord({ id: 'bn1' })];
+  const b = sanitizeData(raw).borrows;
+  assert.deepEqual(b.map((x) => [x.payWith, x.bonusId]), [['bonus', 'bn1'], ['budget', null], ['budget', null], ['budget', null]]);
+});
+
+test('借り直しの記録は5000件まで（新しい方＝後ろを残す）', () => {
+  const raw = rawWithDebts();
+  raw.borrows = Array.from({ length: 5100 }, (_, i) => later({ id: `b${i}`, source: 'テスト', memo: `${i}` }));
+  const b = sanitizeData(raw).borrows;
+  assert.equal(b.length, HABIT_LIMITS.borrows);
+  assert.equal(b[0].memo, '100');
+  assert.equal(b.at(-1).memo, '5099');
+});
+
+test('ボーナスの記録：入れ先は会社が見つかる行だけ（会社ごとに1行）、取り分けは名前と金額がある行だけ。記録 id・後払い id は見つかるときだけ残す', () => {
+  const raw = rawWithDebts();
+  raw.records = [{ id: 'rec1', debtId: 'dA', date: '2026-12-05', type: 'extra', amount: 1000, interest: 0, balanceAfter: 49000 }];
+  raw.borrows = [later({ id: 'lt1' })];
+  raw.bonuses = [
+    bonusRecord({
+      id: 'bn1',
+      amount: 200000,
+      memo: '  テストのボーナス  ',
+      setAside: [
+        { name: 'テストの予備', amount: 20000, borrowId: null },
+        { name: 'キャリア決済', amount: 5000, borrowId: 'lt1' },
+        { name: '見つからない後払い', amount: 3000, borrowId: 'ghost' }, // 行は残し、結びつきだけ外す
+        { name: '', amount: 100 },
+        { name: 'テスト', amount: 0 },
+        { name: 'テスト', amount: 'x' },
+        null,
+      ],
+      allocation: [
+        { debtId: 'dA', amount: 50000, recordId: 'rec1' },
+        { debtId: 'dA', amount: 10, recordId: null }, // 同じ会社の2行目は捨てる
+        { debtId: 'dB', amount: 8000, recordId: 'ghost' }, // 記録がない → 「まだ返していない」に戻す
+        { debtId: 'ghost', amount: 100 },
+        { debtId: 'dB', amount: 0 },
+        'x',
+      ],
+      doneAt: 'broken',
+    }),
+    bonusRecord({ date: '2026-13-01' }),
+    bonusRecord({ amount: 0 }),
+    null,
+  ];
+  const d = sanitizeData(raw);
+  assert.equal(d.bonuses.length, 1);
+  const [bn] = d.bonuses;
+  assert.equal(bn.memo, 'テストのボーナス');
+  assert.deepEqual(bn.setAside, [
+    { name: 'テストの予備', amount: 20000, borrowId: null },
+    { name: 'キャリア決済', amount: 5000, borrowId: 'lt1' },
+    { name: '見つからない後払い', amount: 3000, borrowId: null },
+  ]);
+  assert.deepEqual(bn.allocation, [{ debtId: 'dA', amount: 50000, recordId: 'rec1' }, { debtId: 'dB', amount: 8000, recordId: null }]);
+  assert.equal(bn.doneAt, null);
+});
+
+test('ボーナスの記録は100件まで。取り分けは40行・入れ先は100行まで', () => {
+  const raw = rawWithDebts();
+  raw.bonuses = Array.from({ length: 120 }, (_, i) => bonusRecord({ memo: `${i}`, setAside: Array.from({ length: 50 }, () => ({ name: 'テスト', amount: 1, borrowId: null })) }));
+  const d = sanitizeData(raw);
+  assert.equal(d.bonuses.length, HABIT_LIMITS.bonuses);
+  assert.equal(d.bonuses[0].memo, '0'); // ボーナスは先頭を残す
+  assert.equal(d.bonuses[0].setAside.length, HABIT_LIMITS.setAside);
+});
+
+test('壊れた形（配列でないもの）が来ても止まらない', () => {
+  for (const bad of [null, 'x', 5, {}, [], { a: 1 }]) {
+    const d = sanitizeData({ debts: [], records: [], plan: {}, borrows: bad, bonuses: bad, habit: bad, budget: { quick: bad, zeroDays: bad } });
+    assert.deepEqual([d.borrows, d.bonuses, d.habit, d.budget.zeroDays], [[], [], emptyHabit(), []]);
+  }
+});
+
+// ---------------- バックアップ format 1・2・3 ----------------
+
+test('バックアップ：format 3 を書き出して読むと、借り直し・ボーナス・習慣・1タップ・0円の日・解約の印が全部戻る', () => {
+  const data = fullData();
+  data.debts[1].closedAt = '2026-12-06'; // 完済済みの会社を解約した
+  const read = readBackup(makeBackup(data));
+  assert.equal(read.format, 3);
+  assert.deepEqual(read.data.debts, data.debts);
+  assert.deepEqual(read.data.borrows, data.borrows);
+  assert.deepEqual(read.data.bonuses, data.bonuses);
+  assert.deepEqual(read.data.habit, data.habit);
+  assert.deepEqual(read.data.budget.quick, data.budget.quick);
+  assert.deepEqual(read.data.budget.zeroDays, data.budget.zeroDays);
+});
+
+test('バックアップ：format 2（家計あり・借り直しなし）のファイルも読める。借り直し・ボーナスは空、習慣・1タップは初期値になる', () => {
+  resetIds();
+  const b2 = { settings: { payday: 15, shiftEarly: true, savings: { mode: 'amount', value: 10000 }, since: '2026-11-25' }, incomes: [], fixed: [], entries: [], overrides: {}, spends: [spend({ date: '2026-12-01', amount: 700, memo: 'テスト' })], snapshots: {} };
+  const v2 = { app: 'kanzai-navi', format: 2, exportedAt: '2026-12-05T12:00:00.000Z', data: { debts: [debt({ name: 'テストA社' })], records: [], plan: { lumpSum: 0, monthlyExtra: 1000 }, budget: b2 } };
+  const r = readBackup(JSON.stringify(v2));
+  assert.equal(r.format, 2);
+  assert.equal(r.data.budget.settings.payday, 15);
+  assert.equal(r.data.budget.spends.length, 1);
+  assert.deepEqual(r.data.budget.quick, initialQuick());
+  assert.deepEqual(r.data.budget.zeroDays, []);
+  assert.deepEqual([r.data.borrows, r.data.bonuses, r.data.habit], [[], [], emptyHabit()]);
+  assert.equal(r.data.debts[0].closedAt, null);
+});
+
+test('バックアップ：format 1 のファイルは、家計も借り直しも初期値。format 3 の設定が1つも混ざらない', () => {
+  resetIds();
+  const v1 = { app: 'kanzai-navi', format: 1, data: { debts: [debt({ name: 'テストA社' })], records: [], plan: {} } };
+  const r = readBackup(JSON.stringify(v1));
+  assert.equal(r.format, 1);
+  assert.deepEqual(r.data.budget, emptyBudget());
+  assert.deepEqual([r.data.borrows, r.data.bonuses, r.data.habit], [[], [], emptyHabit()]);
+});
+
+test('保存して読み込むと、借り直し・ボーナス・習慣も同じに戻る', () => {
+  withFakeStorage(() => {
+    const data = fullData();
+    saveData(data);
+    const back = loadData();
+    for (const k of ['debts', 'borrows', 'bonuses', 'habit', 'budget']) assert.deepEqual(back[k], data[k], k);
+  });
+});
+
+// ---------------- 削除の連動 ----------------
+
+/** 会社 dA・dB。dA には返済の記録・借入・ボーナスの入れ先がある */
+function linkedData() {
+  const raw = rawWithDebts();
+  raw.records = [
+    { id: 'recA', debtId: 'dA', date: '2026-12-05', type: 'extra', amount: 1000, interest: 0, balanceAfter: 49000 },
+    { id: 'recB', debtId: 'dB', date: '2026-12-05', type: 'regular', amount: 500, interest: 0, balanceAfter: 0 },
+  ];
+  raw.borrows = [loan({ id: 'loanA', debtId: 'dA' }), loan({ id: 'loanB', debtId: 'dB' }), later({ id: 'lt1', payWith: 'bonus', bonusId: 'bn1' }), later({ id: 'lt2' })];
+  raw.bonuses = [
+    bonusRecord({
+      id: 'bn1',
+      setAside: [{ name: 'キャリア決済', amount: 5000, borrowId: 'lt1' }, { name: 'テストの予備', amount: 1000, borrowId: null }],
+      allocation: [{ debtId: 'dA', amount: 40000, recordId: 'recA' }, { debtId: 'dB', amount: 8000, recordId: 'recB' }],
+    }),
+  ];
+  return sanitizeData(raw);
+}
+
+test('削除の連動：会社を消すと、その会社の返済の記録・借入の記録・ボーナスの入れ先の行も消える（ほかの会社と後払いは残る）', () => {
+  const data = linkedData();
+  assert.deepEqual(countDebtLinks(data, 'dA'), { records: 1, borrows: 1, allocations: 1 });
+  const counts = cascadeDeleteDebt(data, 'dA');
+  assert.deepEqual(counts, { records: 1, borrows: 1, allocations: 1 });
+  assert.deepEqual(data.debts.map((d) => d.id), ['dB']);
+  assert.deepEqual(data.records.map((r) => r.id), ['recB']);
+  assert.deepEqual(data.borrows.map((b) => b.id), ['loanB', 'lt1', 'lt2']);
+  assert.deepEqual(data.bonuses[0].allocation.map((a) => a.debtId), ['dB']);
+  assert.equal(data.bonuses.length, 1); // 入れ先がなくなってもボーナスの記録は残る
+  cascadeDeleteDebt(data, 'dB');
+  assert.deepEqual(data.bonuses[0].allocation, []);
+  assert.deepEqual(data.borrows.map((b) => b.id), ['lt1', 'lt2']);
+  assert.deepEqual(cascadeDeleteDebt(data, 'nothing'), { records: 0, borrows: 0, allocations: 0 }); // ない会社でも止まらない
+});
+
+test('削除の連動：後払いの記録を消すと、ボーナスの取り分けの borrowId が null になる（行は残る）', () => {
+  const data = linkedData();
+  assert.equal(cascadeDeleteBorrow(data, 'lt1'), true);
+  assert.deepEqual(data.borrows.map((b) => b.id), ['loanA', 'loanB', 'lt2']);
+  assert.deepEqual(data.bonuses[0].setAside, [{ name: 'キャリア決済', amount: 5000, borrowId: null }, { name: 'テストの予備', amount: 1000, borrowId: null }]);
+  assert.equal(cascadeDeleteBorrow(data, 'nothing'), false);
+  assert.equal(data.borrows.length, 3);
+});
+
+test('削除の連動：ボーナスの記録を消すと、そのボーナスから払うことにしていた後払いは、家計の固定費に戻る', () => {
+  const data = linkedData();
+  assert.deepEqual([data.borrows[2].payWith, data.borrows[2].bonusId], ['bonus', 'bn1']);
+  assert.equal(cascadeDeleteBonus(data, 'bn1'), true);
+  assert.deepEqual(data.bonuses, []);
+  assert.deepEqual([data.borrows[2].payWith, data.borrows[2].bonusId], ['budget', null]);
+});
+
+test('削除の連動：返済の記録を消すと、ボーナスの入れ先の recordId が null（まだ返していない）に戻る', () => {
+  const data = linkedData();
+  cascadeDeleteRecord(data, 'recA');
+  assert.deepEqual(data.records.map((r) => r.id), ['recB']);
+  assert.deepEqual(data.bonuses[0].allocation.map((a) => a.recordId), [null, 'recB']);
+});
+
+test('削除の連動：借り直しなどが無い古い形のデータでも止まらない', () => {
+  const old = { debts: [debt({ id: 'dX' })], records: [] };
+  assert.deepEqual(cascadeDeleteDebt(old, 'dX'), { records: 0, borrows: 0, allocations: 0 });
+  assert.equal(cascadeDeleteBorrow({ debts: [], records: [] }, 'x'), false);
+  assert.equal(cascadeDeleteBonus({ debts: [], records: [] }, 'x'), false);
 });

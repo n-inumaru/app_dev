@@ -150,6 +150,10 @@ export const activeDebts = (data) => (data.debts || []).filter((d) => toInt(d.ba
 /** 借入の返済（毎月の返済額の合計） */
 export const debtPayment = (data) => activeDebts(data).reduce((s, d) => s + toYen(d.payment), 0);
 
+/** その期間に支払う日が来る後払い（ボーナスから払うことにしたものは除く） */
+export const laterPaymentsIn = (data, period) =>
+  (data.borrows || []).filter((b) => b.kind === 'later' && b.payWith !== 'bonus' && typeof b.dueDate === 'string' && inRange(b.dueDate, period));
+
 /** 返済への上乗せ（返済中の会社があるときだけ。提案画面の「毎月の余剰金」と同じ値） */
 export const extraOf = (data) => (activeDebts(data).length > 0 ? toYen(data.plan?.monthlyExtra) : 0);
 
@@ -201,6 +205,9 @@ export function incomeLines(budget, period) {
  * - periodic の「まとめて」は、払う日が期間内の期だけ。「月割り」は毎期 floor(amount ÷ every)
  * - uses は amount × 回数（count＝回数、baseCount＝上書き前の回数）
  * - 借入の返済は、返済中の会社があるとき自動で1行入る（kind: 'debt'、auto: true、編集不可）
+ * - 後払いの支払い（⑥）は、支払う日が期間内の後払い（data.borrows の kind 'later'）があるとき自動で1行入る
+ *   （kind: 'later'、auto: true、編集不可、count＝件数）。ボーナスから払うことにした後払い（payWith 'bonus'）は入れない。
+ *   確定した履歴（snapshots）は作り直さないので、確定した期間の支払う日の後払いを記録しても、履歴は変わらない
  */
 export function fixedLines(data, period) {
   const budget = data.budget;
@@ -243,6 +250,11 @@ export function fixedLines(data, period) {
   if (debts.length > 0) {
     const sum = debtPayment(data);
     lines.push({ id: 'auto-debt', name: '借入の返済', category: 'debt', kind: 'debt', auto: true, companies: debts.length, amount: sum, baseAmount: sum, overridden: false });
+  }
+  const laters = laterPaymentsIn(data, period);
+  if (laters.length > 0) {
+    const sum = laters.reduce((s, b) => s + toYen(b.amount), 0);
+    lines.push({ id: 'auto-later', name: '後払いの支払い', category: 'later', kind: 'later', auto: true, count: laters.length, amount: sum, baseAmount: sum, overridden: false });
   }
   return lines;
 }

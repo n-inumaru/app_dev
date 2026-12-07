@@ -178,6 +178,17 @@ function pickRecommended(av, sb) {
   return sb.totalInterest < av.totalInterest ? 'snowball' : 'avalanche';
 }
 
+/**
+ * 「返す順番」の設定（habit.order）から、提案として使う返し方の結果を選ぶ。
+ * 'recommended'（初期。設定がない・知らない値も同じ）なら今までどおり plan.recommended の結果。
+ * 'avalanche'（利率の高い順）・'snowball'（残高の少ない順）なら、その結果。
+ * 返した結果の strategy が、実際に選ばれた返し方（'avalanche' | 'snowball'）。
+ */
+export function pickResult(plan, order) {
+  if (order === 'avalanche' || order === 'snowball') return plan[order];
+  return plan[plan.recommended];
+}
+
 const sameResult = (a, b) => a.months === b.months && a.totalInterest === b.totalInterest;
 
 /**

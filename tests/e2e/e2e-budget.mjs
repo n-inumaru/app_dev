@@ -464,7 +464,7 @@ const [download] = await Promise.all([page.waitForEvent('download'), page.click(
 const backupPath = `${OUT}/backup.json`;
 await download.saveAs(backupPath);
 const backup = JSON.parse(readFileSync(backupPath, 'utf8'));
-ok(backup.format === 2 && backup.data.budget.incomes.length === 2 && backup.data.budget.fixed.length === 3 && backup.data.budget.entries.length === 1, 'format 2：収入2・固定費3・変わる収入1が入っている');
+ok(backup.format === 3 && backup.data.budget.incomes.length === 2 && backup.data.budget.fixed.length === 3 && backup.data.budget.entries.length === 1, 'format 3：収入2・固定費3・変わる収入1が入っている');
 await page.click('[data-action="close-sheet"]');
 await sheetClosed();
 // format 1 のファイル（家計なし）を読み込もうとする
@@ -481,7 +481,7 @@ ok((await stored()).budget.incomes.length === 2, 'やめると、家計はその
 await page.setInputFiles('#import-file', backupPath);
 await modalOpen();
 msg = await text('#modal .modal-text');
-ok(msg.includes('家計（収入2件・固定費3件・変わる収入1件）を読み込みます'), 'format 2 のファイルは、家計の件数を見せる');
+ok(msg.includes('家計（収入2件・固定費3件・変わる収入1件）を読み込みます'), 'format 3 のファイルは、家計の件数を見せる');
 await answer(false);
 
 step('すべて消す → 家計も消えて、バックアップから戻せる');

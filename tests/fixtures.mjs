@@ -1,5 +1,5 @@
 // テストで使う部品（架空のデータだけ）。*.test.mjs ではないので、単独では実行されない。
-import { emptyBudget } from '../js/storage.js';
+import { emptyBudget, emptyHabit } from '../js/storage.js';
 
 export const NOW = '2026-11-21T00:00:00.000Z';
 
@@ -43,10 +43,19 @@ export const fixed = (o = {}) => ({
 export const entry = (o = {}) => ({ id: `ent${++seq}`, date: '2026-12-05', amount: 0, memo: '', createdAt: NOW, ...o });
 export const spend = (o = {}) => ({ id: `sp${++seq}`, date: '2026-12-05', amount: 0, category: '', memo: '', createdAt: NOW, ...o });
 
-export const debt = (o = {}) => ({ id: `debt${++seq}`, name: 'テストA社', balance: 100000, rate: 15, payment: 10000, startBalance: 100000, createdAt: NOW, updatedAt: NOW, ...o });
+export const debt = (o = {}) => ({ id: `debt${++seq}`, name: 'テストA社', balance: 100000, rate: 15, payment: 10000, startBalance: 100000, closedAt: null, createdAt: NOW, updatedAt: NOW, ...o });
 
-/** アプリのデータ全体。settings・plan・debts と、budget の各配列を上書きできる */
-export function makeData({ settings = {}, plan = {}, debts = [], ...budget } = {}) {
+/** 借入の記録（会社 debtId を渡す） */
+export const loan = (o = {}) => ({ id: `loan${++seq}`, kind: 'loan', debtId: '', source: '', date: '2026-12-05', amount: 10000, memo: '', dueDate: null, payWith: 'budget', bonusId: null, createdAt: NOW, updatedAt: NOW, ...o });
+
+/** 後払いの記録 */
+export const later = (o = {}) => ({ id: `later${++seq}`, kind: 'later', debtId: null, source: 'キャリア決済', date: '2026-12-05', amount: 5000, memo: '', dueDate: '2027-01-05', payWith: 'budget', bonusId: null, createdAt: NOW, updatedAt: NOW, ...o });
+
+/** ボーナスの記録 */
+export const bonusRecord = (o = {}) => ({ id: `bonusrec${++seq}`, date: '2026-12-10', amount: 300000, memo: '', setAside: [], allocation: [], createdAt: NOW, doneAt: null, ...o });
+
+/** アプリのデータ全体。settings・plan・debts・borrows・bonuses・habit と、budget の各配列を上書きできる */
+export function makeData({ settings = {}, plan = {}, debts = [], borrows = [], bonuses = [], habit = {}, ...budget } = {}) {
   const b = emptyBudget();
   return {
     version: 1,
@@ -54,6 +63,9 @@ export function makeData({ settings = {}, plan = {}, debts = [], ...budget } = {
     records: [],
     plan: { lumpSum: 0, monthlyExtra: 0, ...plan },
     budget: { ...b, ...budget, settings: { ...b.settings, ...settings } },
+    borrows,
+    bonuses,
+    habit: { ...emptyHabit(), ...habit },
     meta: { createdAt: NOW, updatedAt: NOW, lastBackupAt: null },
   };
 }

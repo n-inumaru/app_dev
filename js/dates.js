@@ -87,3 +87,10 @@ export function addMonths(y, m, n) {
   const idx = y * 12 + (m - 1) + n;
   return { y: Math.floor(idx / 12), m: (((idx % 12) + 12) % 12) + 1 };
 }
+
+/** 日付に n か月を足す。その月に同じ日がなければ月末（1/31 + 1か月 → 2/28） */
+export function addMonthsISO(iso, n) {
+  const { y, m, d } = parseISO(iso);
+  const t = addMonths(y, m, n);
+  return toISO(t.y, t.m, Math.min(d, daysInMonth(t.y, t.m)));
+}

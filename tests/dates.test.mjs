@@ -1,7 +1,7 @@
 // 日付の道具のテスト。実行：npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, addMonths, daysInMonth, diffDays, fromDays, isLeapYear, isValidISO, parseISO, toDays, toISO, weekday } from '../js/dates.js';
+import { addDays, addMonths, addMonthsISO, daysInMonth, diffDays, fromDays, isLeapYear, isValidISO, parseISO, toDays, toISO, weekday } from '../js/dates.js';
 
 test('実在する日付だけを正しいと判定する', () => {
   for (const ok of ['2026-11-21', '2028-02-29', '2000-02-29', '1900-01-01', '2026-12-31']) assert.equal(isValidISO(ok), true, ok);
@@ -77,4 +77,13 @@ test('年の範囲（1900〜2200）は保存してよい日付かの判定だけ
 test('正しくない日付を日数にしようとするとエラー', () => {
   assert.throws(() => toDays('2026-02-30'), RangeError);
   assert.throws(() => toDays('abc'), RangeError);
+});
+
+test('日付に月を足す（その月に同じ日がなければ月末。年をまたぐ）', () => {
+  assert.equal(addMonthsISO('2026-12-05', 1), '2027-01-05');
+  assert.equal(addMonthsISO('2026-01-31', 1), '2026-02-28');
+  assert.equal(addMonthsISO('2028-01-31', 1), '2028-02-29'); // うるう年
+  assert.equal(addMonthsISO('2026-03-31', -1), '2026-02-28');
+  assert.equal(addMonthsISO('2026-05-31', 1), '2026-06-30');
+  assert.equal(addMonthsISO('2026-12-31', 2), '2027-02-28');
 });

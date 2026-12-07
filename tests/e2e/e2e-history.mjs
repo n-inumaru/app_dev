@@ -677,8 +677,8 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   ok(dl.suggestedFilename() === 'kanzai-navi-backup-20261126.json', `ファイル名：${dl.suggestedFilename()}`);
   const raw = readFileSync(file, 'utf8');
   const bk = JSON.parse(raw);
-  ok(bk.app === 'kanzai-navi' && bk.format === 2, `書き出したファイル：app と format 2（${bk.app}・format ${bk.format}）`);
-  ok(Object.keys(bk.data).sort().join(',') === 'budget,debts,plan,records', `入っているもの：${Object.keys(bk.data).sort().join('・')}（ロックの設定は入らない）`);
+  ok(bk.app === 'kanzai-navi' && bk.format === 3, `書き出したファイル：app と format 3（${bk.app}・format ${bk.format}）`);
+  ok(Object.keys(bk.data).sort().join(',') === 'bonuses,borrows,budget,debts,habit,plan,records', `入っているもの：${Object.keys(bk.data).sort().join('・')}（ロックの設定は入らない）`);
   ok(bk.data.budget.incomes.length === 1 && bk.data.budget.fixed.length === 1 && bk.data.budget.entries.length === 1 && bk.data.budget.spends.length === 16 && Object.keys(bk.data.budget.snapshots).length === 14, '家計：収入1・固定費1・変わる収入1・出費16・履歴14期間');
   ok(Object.keys(bk.data.budget.overrides).length === 1 && bk.data.budget.settings.savings.mode === 'percent', '家計：この期間だけの上書き・貯金の取り分も入っている');
   ok(!/passcode|salt|credential|pbkdf2/i.test(raw), 'パスコード・パスキーの情報は入っていない');
@@ -716,7 +716,11 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   await p.waitForSelector('#today-card');
   ok((await heroText(p)) === 172000 && (await statText(p, '使った額')) === '9,500円' && (await statText(p, '余り')) === '162,500円', '読み込んだあと：自由に使える額 172,000円・使った額 9,500円・余り 162,500円（元と同じ）');
   const restored = await stored(p);
-  ok(canon(restored.budget) === canon(original.budget), '家計のデータが、元と完全に同じ（収入・固定費・変わる収入・上書き・出費・履歴・設定）');
+  // 最初に入れた保存データには、習慣づくり（1.3.3 で追加）の quick・zeroDays がない → 読み込み後は初期値。それ以外は元と完全に同じ
+  const { quick: restoredQuick, zeroDays: restoredZero, ...restoredBudget } = restored.budget;
+  const { quick: _q, zeroDays: _z, ...originalBudget } = original.budget;
+  ok(canon(restoredBudget) === canon(originalBudget), '家計のデータが、元と完全に同じ（収入・固定費・変わる収入・上書き・出費・履歴・設定）');
+  ok(restoredQuick.map((q) => q.label).join(',') === 'コンビニ,飲み物,夕飯,飲み会' && restoredQuick.every((q) => q.amount === null) && restoredZero.length === 0, '1タップの初期ボタン4つ（金額なし）・0円の日なし');
   ok(restored.plan.monthlyExtra === 5000 && restored.debts.length === 1 && restored.debts[0].name === 'テストA社', '借入・毎月の余剰金も戻る');
   await p.click('[data-action="b-sub"][data-key="history"]');
   await p.waitForSelector('#hist-list');
@@ -735,7 +739,7 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   ok(msg1.includes('古い形式で、家計のデータが入っていません。読み込むと、今の家計は空になります。'), '今の家計があるので、「家計は空になる」と警告する');
   await shot('import-format1-393', p, false);
   await answer(false, p); // やめる
-  ok(canon((await stored(p)).budget) === canon(original.budget), 'やめたら、何も変わらない');
+  ok(canon((await stored(p)).budget) === canon(restored.budget), 'やめたら、何も変わらない');
   await p.setInputFiles('#import-file', old1);
   await p.waitForFunction(() => document.getElementById('modal').open);
   await answer(true, p);
@@ -749,7 +753,7 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   for (const [name, body, expect] of [
     ['broken', 'これはバックアップではありません', 'ファイルを読み取れませんでした'],
     ['other', JSON.stringify({ app: 'other', data: {} }), '完済ナビのバックアップファイルではありません'],
-    ['newer', JSON.stringify({ app: 'kanzai-navi', format: 3, data: {} }), '新しいバージョンで作られたファイルです'],
+    ['newer', JSON.stringify({ app: 'kanzai-navi', format: 4, data: {} }), '新しいバージョンで作られたファイルです'],
   ]) {
     const f = join(OUT, `backup-${name}.json`);
     writeFileSync(f, body);
