@@ -30,11 +30,15 @@ import {
   setFlag,
   getPref,
   setPref,
+  cascadeDeleteDebt,
+  cascadeDeleteRecord,
+  countDebtLinks,
 } from './storage.js';
 import * as lock from './lock.js';
 import { drawBalanceChart } from './chart.js';
 import { icon } from './icons.js';
 import { createBudgetView } from './budget-view.js';
+import { createHabitView } from './habit-view.js';
 import { extraGuide, isBudgetEmpty } from './budget.js';
 import { parseISO } from './dates.js';
 import {
@@ -52,7 +56,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const RELOCK_AFTER_MS = 60 * 1000; // アプリから離れて1分でロック
 const TITLES = { home: '完済ナビ', plan: '返し方の提案', forecast: '完済の予測', records: '返済の記録', budget: '家計' };
 
@@ -91,19 +95,24 @@ function persist({ touch = true } = {}) {
 }
 
 // 家計タブ（今月・収支・履歴・もしも）。画面は js/budget-view.js
-const budgetView = createBudgetView({ getData: () => data, persist, rerender: () => render() });
+const budgetView = createBudgetView({ getData: () => data, persist, rerender: () => render(), streakHtml: () => habitView.streakHtml('line') });
+
+// 借り直しの記録・借り直しなし ○日連続・後払いの名前の設定。画面は js/habit-view.js（data-action は h- で始まる）
+const habitView = createHabitView({ getData: () => data, persist, rerender: () => render(), reopenSettings: () => openSettings() });
 
 // =====================================================================
 // 画面の描き分け
 // =====================================================================
 
 /**
- * 連続日数の数え始めの日（habit.since）：家計の「今月」を（この機能が入ってから）初めて開いた日を入れる（設計書「3.3」）。
- * 起動のたびには入れない（「すべてのデータを消す」のあとに、保存データが勝手にできてしまうため）。
+ * 連続日数の数え始めの日（habit.since）：会社か家計のデータがある状態で、この機能が入ってから初めて画面を開いた日を入れる（設計書「3.3」）。
+ * 設定で変えられる。起動のたびには入れない（「すべてのデータを消す」のあとに、保存データが勝手にできてしまうため）。
  * 昨日の出費は？のカードは、この日より後の日だけ出す（数え始める前の日は聞かない）
  */
 function ensureHabitSince() {
   if (data.habit.since) return;
+  // 何も入っていない（「すべてのデータを消す」のあとなど）ときは入れない。保存データが勝手にできてしまうため
+  if (!data.debts.length && isBudgetEmpty(data.budget)) return;
   data.habit.since = todayISO();
   persist({ touch: false });
 }
@@ -132,6 +141,7 @@ function render() {
     else b.removeAttribute('aria-current');
   }
   const view = $('#view');
+  ensureHabitSince(); // 数え始めの日を入れる（まだなら）
   if (ui.tab === 'home') view.innerHTML = viewHome();
   else if (ui.tab === 'plan') {
     view.innerHTML = viewPlan();
@@ -141,10 +151,10 @@ function render() {
     drawForecastChart();
   } else if (ui.tab === 'budget') {
     budgetView.closePeriods(); // 終わった期間の結果を確定する
-    ensureHabitSince(); // 家計を初めて開いた日から、数え始める
     view.innerHTML = budgetView.html();
     budgetView.afterRender();
   } else view.innerHTML = viewRecords();
+  if (ui.tab === 'home' || ui.tab === 'budget') habitView.tick(); // 連続日数の節目のお祝い（1回だけ）
 }
 
 function switchTab(tab) {
@@ -211,6 +221,7 @@ function homeBanners() {
 
 function viewHome() {
   const banners = homeBanners();
+  const streak = data.debts.length ? habitView.streakHtml('home') : ''; // 借り直しなし ○日連続（一番上）
   if (!data.debts.length) {
     return `${banners}
     <section class="card empty">
@@ -259,7 +270,7 @@ function viewHome() {
   }
 
   const cards = [...active.map((d) => debtCard(d, base)), ...done.map(doneCard)].join('');
-  return `${banners}${summary}
+  return `${streak}${banners}${summary}
     <h2 class="section-title">会社ごと<span class="count">${data.debts.length}社</span></h2>
     ${cards}
     <button type="button" class="btn btn-primary btn-block" data-action="add-debt">${icon('plus')}会社を追加</button>`;
@@ -715,6 +726,21 @@ function renderScenarioDetail() {
 // 記録
 // ---------------------------------------------------------------------
 
+/** 記録の一覧の、返済の1行 */
+function repayItemHtml(r) {
+  return `
+        <li class="rec">
+          <div class="rec-main">
+            <span class="rec-date">${dayText(r.date)}</span>
+            <span class="rec-name">${esc(debtName(r.debtId))}</span>
+            ${r.type === 'extra' ? '<span class="tag accent">追加</span>' : ''}
+            <span class="rec-amt">${yen(r.amount)}</span>
+          </div>
+          <div class="rec-sub">利息 ${yen(r.interest)}・元金 ${yen(r.principal)} → 残高 ${yen(r.balanceAfter)}</div>
+          <button type="button" class="icon-btn rec-del" data-action="delete-record" data-id="${esc(r.id)}" aria-label="この記録を削除">${icon('trash')}</button>
+        </li>`;
+}
+
 function viewRecords() {
   if (!data.debts.length) {
     return `
@@ -727,36 +753,27 @@ function viewRecords() {
   }
   const hasActive = activeDebts().length > 0;
   const filter = ui.recordFilter;
-  const list = data.records
-    .filter((r) => filter === 'all' || r.debtId === filter)
-    .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+  // 返済と借り直し（借入・後払い）を、同じ時系列に並べる。会社で絞ったときは、その会社の借入だけ（後払いは「すべての会社」のときだけ）
+  const list = [
+    ...data.records.filter((r) => filter === 'all' || r.debtId === filter).map((r) => ({ item: 'repay', r, date: r.date, createdAt: r.createdAt })),
+    ...data.borrows.filter((b) => filter === 'all' || b.debtId === filter).map((b) => ({ item: 'borrow', b, date: b.date, createdAt: b.createdAt })),
+  ].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
   const groups = new Map();
-  for (const r of list) {
-    const ym = r.date.slice(0, 7);
+  for (const x of list) {
+    const ym = x.date.slice(0, 7);
     if (!groups.has(ym)) groups.set(ym, []);
-    groups.get(ym).push(r);
+    groups.get(ym).push(x);
   }
   const options = [`<option value="all">すべての会社</option>`, ...data.debts.map((d) => `<option value="${esc(d.id)}" ${d.id === filter ? 'selected' : ''}>${esc(d.name)}</option>`)].join('');
   const groupHtml = [...groups.entries()]
-    .map(([ym, recs]) => {
-      const items = recs
-        .map(
-          (r) => `
-        <li class="rec">
-          <div class="rec-main">
-            <span class="rec-date">${dayText(r.date)}</span>
-            <span class="rec-name">${esc(debtName(r.debtId))}</span>
-            ${r.type === 'extra' ? '<span class="tag accent">追加</span>' : ''}
-            <span class="rec-amt">${yen(r.amount)}</span>
-          </div>
-          <div class="rec-sub">利息 ${yen(r.interest)}・元金 ${yen(r.principal)} → 残高 ${yen(r.balanceAfter)}</div>
-          <button type="button" class="icon-btn rec-del" data-action="delete-record" data-id="${esc(r.id)}" aria-label="この記録を削除">${icon('trash')}</button>
-        </li>`,
-        )
-        .join('');
+    .map(([ym, xs]) => {
+      const recs = xs.filter((x) => x.item === 'repay').map((x) => x.r);
+      const borrows = xs.filter((x) => x.item === 'borrow').map((x) => x.b);
+      const items = xs.map((x) => (x.item === 'borrow' ? habitView.borrowItemHtml(x.b) : repayItemHtml(x.r))).join('');
+      const head = [recs.length ? `合計 ${yen(sum(recs, (r) => r.amount))}（うち利息 ${yen(sum(recs, (r) => r.interest))}）` : '', habitView.borrowTotalText(borrows)].filter(Boolean);
       return `
       <section class="card rec-group">
-        <div class="rec-group-head"><h3>${yearMonthText(ym)}</h3><span>合計 ${yen(sum(recs, (r) => r.amount))}（うち利息 ${yen(sum(recs, (r) => r.interest))}）</span></div>
+        <div class="rec-group-head"><h3>${yearMonthText(ym)}</h3><span>${head.join('・')}</span></div>
         <ul class="rec-list">${items}</ul>
       </section>`;
     })
@@ -766,6 +783,7 @@ function viewRecords() {
     <button type="button" class="btn btn-primary" data-action="add-record" ${hasActive ? '' : 'disabled'}>${icon('plus')}返済を記録</button>
     <button type="button" class="btn" data-action="bulk-record" ${hasActive ? '' : 'disabled'}>今月分をまとめて記録</button>
   </div>
+  <button type="button" class="btn btn-block hb-add" data-action="h-borrow-add">${icon('plus')}借り直しを記録</button>
   <label class="field">
     <span class="field-label">表示する会社</span>
     <select class="input" id="record-filter">${options}</select>
@@ -869,9 +887,10 @@ function submitDebtForm(form) {
     const wasActive = d.balance > 0;
     Object.assign(d, { name: v.name, balance: v.balance, rate: v.rate, payment: v.payment, updatedAt: now });
     if (d.balance > d.startBalance) d.startBalance = d.balance;
+    if (d.balance > 0) d.closedAt = null; // 残高が戻ったら、解約の印は外す（解約は残高0のときだけ）
     if (wasActive && d.balance === 0) paidOff = [d.id];
   } else {
-    data.debts.push({ id: uid(), name: v.name, balance: v.balance, rate: v.rate, payment: v.payment, startBalance: v.balance, createdAt: now, updatedAt: now });
+    data.debts.push({ id: uid(), name: v.name, balance: v.balance, rate: v.rate, payment: v.payment, startBalance: v.balance, closedAt: null, createdAt: now, updatedAt: now });
   }
   persist();
   closeSheet();
@@ -883,16 +902,16 @@ function submitDebtForm(form) {
 async function deleteDebt(id) {
   const d = debtById(id);
   if (!d) return;
-  const count = data.records.filter((r) => r.debtId === id).length;
+  const links = countDebtLinks(data, id);
+  const gone = [links.records ? `返済の記録（${links.records}件）` : '', links.borrows ? `借り直しの記録（${links.borrows}件）` : ''].filter(Boolean);
   const ok = await confirmDialog({
     title: `${d.name} を削除しますか？`,
-    message: count ? `この会社の返済の記録（${count}件）も消えます。元には戻せません。` : '元には戻せません。',
+    message: gone.length ? `この会社の${gone.join('・')}も消えます。元には戻せません。` : '元には戻せません。',
     okLabel: '削除する',
     danger: true,
   });
   if (!ok) return;
-  data.debts = data.debts.filter((x) => x.id !== id);
-  data.records = data.records.filter((r) => r.debtId !== id);
+  cascadeDeleteDebt(data, id); // 会社・返済の記録・借入の記録・ボーナスの入れ先の行
   if (ui.recordFilter === id) ui.recordFilter = 'all';
   persist();
   closeSheet();
@@ -1092,9 +1111,10 @@ async function deleteRecord(id) {
   if (d) {
     d.balance += r.principal;
     if (d.balance > d.startBalance) d.startBalance = d.balance;
+    if (d.balance > 0) d.closedAt = null; // 残高が戻ったら、解約の印は外す
     d.updatedAt = nowISO();
   }
-  data.records = data.records.filter((x) => x.id !== id);
+  cascadeDeleteRecord(data, id);
   persist();
   render();
   toast('削除しました');
@@ -1215,6 +1235,7 @@ async function openSettings() {
       </section>`
           : ''
       }
+      ${habitView.settingsHtml()}
       <section class="set-sec">
         <h3 class="set-title">${icon('info')}計算について</h3>
         <ul class="set-list">
@@ -1356,6 +1377,12 @@ function budgetCountText(b) {
   return parts.length ? parts.join('・') : BUDGET_EMPTY_TEXT;
 }
 
+/** 借り直しの記録の件数（バックアップの確認ダイアログ用） */
+function borrowCountText(borrows) {
+  const loans = borrows.filter((b) => b.kind === 'loan').length;
+  return `借り直し ${borrows.length}件（借入 ${loans}件・後払い ${borrows.length - loans}件）`;
+}
+
 async function importBackup(file) {
   if (file.size > 5 * 1024 * 1024) {
     await alertDialog({ title: '読み込めませんでした', message: 'ファイルが大きすぎます。書き出したバックアップのファイルを選んでください。' });
@@ -1375,13 +1402,17 @@ async function importBackup(file) {
     `会社 ${next.debts.length}社・記録 ${next.records.length}件${parsed.format >= 2 ? `・家計（${budgetCountText(next.budget)}）` : ''}を読み込みます。`,
     `今のデータ（会社 ${data.debts.length}社・記録 ${data.records.length}件・家計（${budgetNow}））は消えて、入れ替わります。`,
   ];
+  // 借り直しの記録の件数（読み込むものと、消えるもの）。format 1・2 のファイルには借り直しが入っていない
+  if (parsed.format >= 3 && (next.borrows.length || data.borrows.length)) lines.push(`${borrowCountText(next.borrows)}を読み込みます。`);
+  if (data.borrows.length) lines.push(`今の${borrowCountText(data.borrows)}は消えて、入れ替わります。`);
+  if (parsed.format < 3 && data.borrows.length) lines.push('このファイルは古い形式で、借り直しの記録が入っていません。読み込むと、今の借り直しの記録は空になります。');
   // format 1 のファイルには家計が入っていない。読み込むと、今の家計も空になる
   if (parsed.format < 2 && budgetNow !== BUDGET_EMPTY_TEXT) lines.push('このファイルは古い形式で、家計のデータが入っていません。読み込むと、今の家計は空になります。');
   const ok = await confirmDialog({
     title: 'バックアップを読み込みますか？',
     message: lines.filter(Boolean).join('\n'),
     okLabel: '読み込む',
-    danger: data.debts.length > 0 || budgetNow !== BUDGET_EMPTY_TEXT,
+    danger: data.debts.length > 0 || budgetNow !== BUDGET_EMPTY_TEXT || data.borrows.length > 0,
   });
   if (!ok || ui.locked) return;
   next.meta.lastBackupAt = parsed.exportedAt || data.meta.lastBackupAt;
@@ -1583,6 +1614,7 @@ async function onClick(e) {
   const btn = t.closest('[data-action]');
   if (!btn) return;
   if (btn.dataset.action.startsWith('b-') && budgetView.onAction(btn)) return; // 家計の操作
+  if (btn.dataset.action.startsWith('h-') && habitView.onAction(btn)) return; // 借り直しの操作
   const id = btn.dataset.id;
   switch (btn.dataset.action) {
     case 'add-debt':
@@ -1677,6 +1709,7 @@ function onSubmit(e) {
   if (form.id === 'debt-form') submitDebtForm(form);
   else if (form.id === 'record-form') submitRecordForm(form);
   else if (form.id === 'bulk-form') submitBulkForm(form);
+  else if (habitView.onSubmit(form)) return;
   else budgetView.onSubmit(form);
 }
 
@@ -1702,12 +1735,14 @@ function onInput(e) {
     if (t.id === 'r-amount') t.form.dataset.amountDirty = '1';
     if (t.id === 'r-interest') t.form.dataset.interestDirty = '1';
     updateRecordPreview();
-  } else budgetView.onInput(t);
+  } else if (habitView.onInput(t)) return;
+  else budgetView.onInput(t);
 }
 
 function onChange(e) {
   const t = e.target;
   if (ui.locked) return;
+  if (habitView.onChange(t)) return;
   if (ui.tab === 'budget' && budgetView.onChange(t)) return;
   if (t.id === 'record-filter') {
     ui.recordFilter = t.value;

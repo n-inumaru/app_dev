@@ -1,11 +1,11 @@
-// 強化（習慣づくり）フェーズ2の通しテスト：1タップの記録・取り消し・記録し忘れのお知らせ（アプリの中）・?open=spend
+// 強化（習慣づくり）フェーズ2〜3の通しテスト：1タップの記録・取り消し・記録し忘れのお知らせ（アプリの中）・?open=spend（フェーズ2）、借り直しの記録・連続日数・後払い（フェーズ3）
 // 実行：npm run e2e（単独なら node tests/e2e/e2e-habit.mjs [スクリーンショットのフォルダー]）
 // 「今日」は 2026-12-20（日）の10時に固定する（時間の判定のテストは 19:59・20:00・21:00 も使う）。
 //   給料日15日・前倒しあり：今の期間 12月15日〜2027年1月14日（31日間。今日を含む残り26日）
 //   前の期間 11月13日〜12月14日（11/15 が日曜なので前倒し）、その前 10月15日〜11月12日
 // 保存データは localStorage に直接入れる（架空のデータだけ）。数字は、テスト側で手計算した答えと照らし合わせる。
 import { chromium } from 'playwright-core';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
@@ -594,6 +594,530 @@ await review('w393-light', {}, 393, '10:00');
 await review('w393-dark', { colorScheme: 'dark' }, 393, '10:00');
 await review('w360-light', {}, 360, '21:00');
 await review('w360-dark', { colorScheme: 'dark' }, 360, '21:00');
+
+// ===============================================================
+// G. 強化フェーズ3：借り直しの記録・借り直しなし ○日連続・後払い・後払いの名前の設定・バックアップ
+// ===============================================================
+// 数え始めは 12/14（今日 12/20 は7日目）。会社：A社（返済中・残高10万・年15%・毎月1万）、B社（完済済み・解約していない）、C社（解約済み）。
+// 手計算（月ごとに数え直した答え）：A社 10万円 → 11か月・利息 7,497円（2027年11月）、15万円 → 17か月・利息 17,152円（2028年5月）。差は＋6か月・＋9,655円
+// 家計：収入25万 − 家賃7万 − A社の返済1万 ＝ 毎期 17万円。1/15〜2/14 の期間に後払い2万円が入ると 15万円
+const DA = { id: 'd-a', name: 'テストA社', balance: 100000, rate: 15, payment: 10000, startBalance: 100000, closedAt: null, createdAt: T0, updatedAt: T0 };
+const DB = { id: 'd-b', name: 'テストB社', balance: 0, rate: 18, payment: 8000, startBalance: 50000, closedAt: null, createdAt: T0, updatedAt: T0 };
+const DC = { id: 'd-c', name: 'テストC社', balance: 0, rate: 18, payment: 5000, startBalance: 30000, closedAt: '2026-11-30', createdAt: T0, updatedAt: T0 };
+const REPAY = { id: 'r-1', debtId: 'd-a', date: '2026-12-18', type: 'regular', amount: 10000, interest: 1250, principal: 8750, balanceAfter: 100000, createdAt: T0 };
+function hData({ debts = [DA, DB, DC], since = '2026-12-14', celebrated = 0, borrows = [], records = [REPAY], sources } = {}) {
+  const d = baseData({ spends: [] });
+  d.debts = structuredClone(debts);
+  d.records = structuredClone(records);
+  d.borrows = structuredClone(borrows);
+  d.habit = { since, celebrated, order: 'recommended', ...(sources ? { laterSources: sources } : {}) };
+  return d;
+}
+const flat = (s) => s.replace(/\s+/g, ' ').trim();
+const modalText = (p) => p.locator('#modal').innerText().then(flat);
+const streakText = (p) => p.locator('#hb-streak .hb-streak-text').first().innerText().then(flat);
+const submitSheet = (p) => p.click('#h-borrow-form button[type="submit"]');
+const txt = async (p, sel) => flat(await p.locator(sel).first().innerText());
+const hero = (p) => p.locator('.card.summary .hero-value').first().innerText().then((s) => s.replace(/\s/g, ''));
+async function openHome(p, data) {
+  await openApp(p, data, { tab: 'home', waitToday: false });
+  await p.waitForSelector('#app:not([hidden])');
+  await p.waitForSelector('.view .card');
+}
+
+step('G1 ホームの一番上：「借り直しなし ○日連続」と、節目のお祝い（1回だけ）');
+const G1 = await newPage();
+const g = G1.page;
+const gm = mk(g);
+await openHome(g, hData());
+ok(await g.evaluate(() => document.querySelector('#view').firstElementChild.id === 'hb-streak'), '連続日数のカードが、ホームの一番上');
+ok((await streakText(g)) === '借り直しなし 7日連続（最長 7日）', `数え始め 12/14 → 今日 12/20 は7日目：${await streakText(g)}`);
+await g.waitForSelector('#toast.show');
+ok((await gm.toastText()).includes('7日連続') && (await gm.toastText()).includes('おめでとう'), `節目（7日）のお祝いのトースト：${flat(await gm.toastText())}`);
+ok((await gm.stored()).habit.celebrated === 7, 'お祝いした節目（7）が保存された');
+await g.reload();
+await g.waitForSelector('#hb-streak');
+await g.waitForTimeout(900);
+ok((await g.locator('#toast.show').count()) === 0, 'もう一度開いても、お祝いは出ない（1回だけ）');
+await shot('w393-light-home-streak', g);
+
+step('G1 借入：記録のシート（解約済みの会社は出ない・今日より後は選べない）→ 確認ダイアログ（影響）→ 記録');
+await g.click('#hb-streak [data-action="h-borrow-add"]');
+await gm.sheetOpen();
+{
+  const opts = (await g.locator('#hb-debt option').allInnerTexts()).map(flat);
+  ok(opts.length === 2 && opts[0] === 'テストA社（残高 100,000円）' && opts[1] === 'テストB社（完済済み）', `会社の選択肢：${opts.join(' / ')}（解約済みのC社は出ない）`);
+  ok((await g.inputValue('#hb-date')) === '2026-12-20' && (await g.getAttribute('#hb-date', 'max')) === '2026-12-20', '日付の初期値は今日。今日より後は選べない（max）');
+  ok(await g.evaluate(() => !document.activeElement || !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)), '入力欄にカーソルが入っていない（キーボードが勝手に出ない）');
+  ok((await g.locator('#h-borrow-form .segmented [data-v="loan"]').getAttribute('aria-pressed')) === 'true', '会社があるので、初めは「借入」');
+  ok((await gm.text('#h-borrow-form')).includes('借りたお金そのものは、家計の収入にも出費にも入れません'), '借入のシートに「収入にも出費にも入れない」の一言');
+}
+await submitSheet(g);
+ok((await g.locator('#modal[open]').count()) === 0 && (await g.textContent('#hb-amount-err')) === '金額を入れてください', '金額が空だと、確認の前にエラー');
+await g.fill('#hb-amount', '5万');
+await g.fill('#hb-date', '2026-12-21');
+await submitSheet(g);
+ok((await g.textContent('#hb-date-err')) === '今日より後の日付にはできません', '未来の日付はエラー');
+await g.fill('#hb-date', '2026-12-20');
+await submitSheet(g);
+await g.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(g);
+  ok(t.includes('記録するだけで大丈夫です'), '責めない言葉：「記録するだけで大丈夫です」');
+  ok(t.includes('テストA社 の残高 100,000円 → 150,000円'), '残高 100,000円 → 150,000円');
+  ok(t.includes('完済の見込み 2027年11月 → 2028年5月（6か月のびます）'), '完済の見込み 2027年11月 → 2028年5月（6か月のびます）');
+  ok(t.includes('利息の合計 ＋9,655円'), '利息の合計 ＋9,655円（17,152 − 7,497）');
+  ok(t.includes('借り直しなしの連続は、今日から数え直しになります（これまでの最長 6日は残ります）'), '連続は今日から数え直し。最長は、今日を除いた 12/14〜12/19 の6日が残る');
+  ok(t.includes('記録する') && t.includes('やめる'), 'ボタンは「記録する」「やめる」');
+  await shot('w393-light-borrow-dialog', g, false);
+}
+await gm.answer(false);
+ok((await gm.stored()).borrows.length === 0 && (await gm.stored()).debts[0].balance === 100000, '「やめる」なら、何も記録されない（残高もそのまま）');
+ok(await g.evaluate(() => document.getElementById('sheet').open), '記録のシートは開いたまま（直せる）');
+await submitSheet(g);
+await gm.answer(true);
+await gm.sheetClosed();
+{
+  const s = await gm.stored();
+  ok(s.borrows.length === 1 && s.borrows[0].kind === 'loan' && s.borrows[0].debtId === 'd-a' && s.borrows[0].date === '2026-12-20' && s.borrows[0].amount === 50000, '借入の記録が1件できた（A社・今日・50,000円）');
+  ok(s.debts[0].balance === 150000 && s.debts[0].startBalance === 150000, '残高が 150,000円になり、登録時の残高（進み具合の元）も 150,000円に上がった');
+  ok((await gm.toastText()) === '記録しました', `トースト：${await gm.toastText()}`);
+  ok((await streakText(g)) === '今日は借り直しがありました。明日からまた数えます（最長 6日）', `連続は0日になり、責めない言葉：${await streakText(g)}`);
+  ok(s.habit.celebrated === 0, 'お祝い済みは0に戻る（また7日続いたら、もう一度祝える）');
+  ok((await g.locator('.debt', { hasText: 'テストA社' }).innerText()).replace(/\s/g, '').includes('150,000円'), 'ホームのA社の残高が 150,000円');
+}
+await shot('w393-light-home-zero', g);
+
+step('G1 記録のタブ：返済と同じ時系列に、赤＋「＋」＋「借入」の文字で並ぶ');
+await g.click('.tabbar [data-tab="records"]');
+{
+  const order = await g.locator('.rec').evaluateAll((els) => els.map((e) => e.classList.contains('hb-rec')));
+  ok(order.length === 2 && order[0] === true && order[1] === false, '12/20 の借入が、12/18 の返済より上に並ぶ（同じ時系列）');
+  const row = flat(await g.locator('.hb-rec').innerText());
+  ok(row.includes('借入') && row.includes('＋50,000円') && row.includes('テストA社'), `借入の行：${row}`);
+  ok((await gm.text('.rec-group-head')).replace(/\s+/g, ' ').includes('合計 10,000円（うち利息 1,250円）・借り直し 1件（＋50,000円）'), '月の見出し：返済の合計と、借り直しの件数');
+  const colors = await g.evaluate(() => [getComputedStyle(document.querySelector('.hb-amt')).color, getComputedStyle(document.querySelector('.rec:not(.hb-rec) .rec-amt')).color]);
+  ok(colors[0] !== colors[1], `借り直しの金額は、返済と別の色（赤）：${colors[0]} / ${colors[1]}`);
+  ok((await g.locator('.hb-add').count()) === 1, '記録のタブにも「借り直しを記録」');
+  const tools = await g.locator('.hb-rec-tools .icon-btn').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }));
+  ok(tools.length === 2 && tools.every(([w, h]) => w >= 44 && h >= 44), `編集・削除のボタンは44px以上：${JSON.stringify(tools)}`);
+}
+await g.selectOption('#record-filter', 'd-b');
+ok((await g.locator('.hb-rec').count()) === 0 && (await g.locator('.rec').count()) === 0, '会社で絞る（B社）と、A社の借入は出ない');
+await g.selectOption('#record-filter', 'd-a');
+ok((await g.locator('.hb-rec').count()) === 1 && (await g.locator('.rec').count()) === 2, '会社で絞る（A社）と、A社の返済と借入が出る');
+await g.selectOption('#record-filter', 'all');
+await shot('w393-light-records', g);
+
+step('G1 完済した会社から借りると、返済中に戻る（残高が増え、進み具合の元は 5万のまま）');
+await g.click('.hb-add');
+await gm.sheetOpen();
+await g.selectOption('#hb-debt', 'd-b');
+await g.fill('#hb-amount', '3万');
+await submitSheet(g);
+await g.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(g);
+  ok(t.includes('テストB社 の残高 0円 → 30,000円') && t.includes('完済していた会社 返済中に戻ります'), `B社：0円 → 30,000円・「返済中に戻ります」：${t.slice(0, 120)}`);
+  ok(t.includes('毎月の返済の合計 10,000円 → 18,000円'), '完済していた会社が戻るので、毎月の返済の合計も変わる（10,000円 → 18,000円）');
+  ok(t.includes('2028年5月 → 2027年11月（毎月の返済が増える前提で、6か月早まります）'), '返済が増える分で早まる場合は、その前提を書く（借りると早く終わる、とは読ませない）');
+}
+await gm.answer(true);
+await gm.sheetClosed();
+{
+  const s = await gm.stored();
+  const b = s.debts.find((d) => d.id === 'd-b');
+  ok(b.balance === 30000 && b.startBalance === 50000 && b.closedAt === null, 'B社：残高 30,000円・登録時の残高 50,000円のまま（超えていないので上げない）・解約の印なし');
+  ok(s.borrows.length === 2, '借り直しは2件');
+}
+await g.click('.tabbar [data-tab="home"]');
+ok((await g.locator('.debt.is-done', { hasText: 'テストB社' }).count()) === 0 && (await g.locator('.debt', { hasText: 'テストB社' }).locator('.debt-balance').innerText()).replace(/\s/g, '') === '30,000円', 'ホームのB社は「完済」の表示ではなく、返済中（残高 30,000円）');
+ok((await g.locator('.debt', { hasText: 'テストB社' }).locator('[data-action="add-record"]').count()) === 1, 'B社に「返済を記録」ボタンが出る');
+
+step('G1 バックアップの読み込み確認：借り直しの件数');
+{
+  const s = await gm.stored();
+  const wrap = (format, data) => JSON.stringify({ app: 'kanzai-navi', format, exportedAt: '2026-12-20T00:00:00.000Z', data });
+  const withBorrows = { debts: s.debts, records: s.records, plan: s.plan, budget: s.budget, borrows: s.borrows, bonuses: s.bonuses, habit: s.habit };
+  writeFileSync(`${OUT}/backup-hb3.json`, wrap(3, withBorrows));
+  writeFileSync(`${OUT}/backup-hb2.json`, wrap(2, { debts: s.debts, records: s.records, plan: s.plan, budget: s.budget }));
+  writeFileSync(`${OUT}/backup-hb3-none.json`, wrap(3, { ...withBorrows, borrows: [] }));
+}
+await g.setInputFiles('#import-file', `${OUT}/backup-hb3.json`);
+await g.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(g);
+  ok(t.includes('借り直し 2件（借入 2件・後払い 0件）を読み込みます。'), '読み込むファイルの借り直しの件数');
+  ok(t.includes('今の借り直し 2件（借入 2件・後払い 0件）は消えて、入れ替わります。'), '今の借り直しの件数（消えて入れ替わる）');
+  await shot('w393-light-import-dialog', g, false);
+}
+await gm.answer(false);
+await g.setInputFiles('#import-file', `${OUT}/backup-hb2.json`);
+await g.waitForFunction(() => document.getElementById('modal').open);
+ok((await modalText(g)).includes('古い形式で、借り直しの記録が入っていません。読み込むと、今の借り直しの記録は空になります。'), 'format 2 のファイルは「借り直しが入っていない・今の借り直しは空になる」と知らせる');
+await gm.answer(false);
+await g.setInputFiles('#import-file', `${OUT}/backup-hb3-none.json`);
+await g.waitForFunction(() => document.getElementById('modal').open);
+ok((await modalText(g)).includes('借り直し 0件（借入 0件・後払い 0件）を読み込みます。'), '借り直しが0件のファイルも、0件と見せる（今のデータに借り直しがあるとき）');
+await gm.answer(false);
+ok((await gm.stored()).borrows.length === 2, 'やめると、借り直しはそのまま');
+
+step('G1 記録の削除で元に戻る（借入の削除で、残高を戻す）');
+await g.click('.tabbar [data-tab="records"]');
+await g.locator('.hb-rec', { hasText: 'テストB社' }).locator('[data-action="h-borrow-delete"]').click();
+await g.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(g);
+  ok(t.includes('テストB社') && t.includes('残高が 30,000円 → 0円 に戻ります。'), `削除の確認：残高が 30,000円 → 0円 に戻る：${t.slice(0, 100)}`);
+}
+await gm.answer(false);
+ok((await gm.stored()).borrows.length === 2, '「キャンセル」なら消えない');
+await g.locator('.hb-rec', { hasText: 'テストB社' }).locator('[data-action="h-borrow-delete"]').click();
+await gm.answer(true);
+ok((await gm.stored()).debts.find((d) => d.id === 'd-b').balance === 0 && (await gm.stored()).borrows.length === 1, 'B社の借入を削除：残高 0円に戻り、記録は1件');
+ok((await g.locator('.hb-rec').count()) === 1, '一覧からも消えた');
+await g.locator('.hb-rec').first().locator('[data-action="h-borrow-delete"]').click();
+await g.waitForFunction(() => document.getElementById('modal').open);
+ok((await modalText(g)).includes('残高が 150,000円 → 100,000円 に戻ります。'), 'A社：残高が 150,000円 → 100,000円 に戻る');
+await gm.answer(true);
+{
+  const s = await gm.stored();
+  ok(s.debts.find((d) => d.id === 'd-a').balance === 100000 && s.borrows.length === 0, 'A社の借入を削除：残高 100,000円に戻り、記録は0件');
+  await g.click('.tabbar [data-tab="home"]');
+  ok((await streakText(g)) === '借り直しなし 7日連続（最長 7日）', `全部消すと、連続も 7日に戻る：${await streakText(g)}`);
+  await g.waitForFunction(() => document.getElementById('toast').classList.contains('show') && document.getElementById('toast').textContent.includes('おめでとう'));
+  ok(true, '7日に戻ったので、お祝いがもう一度出る（一度リセットしたため）');
+}
+await G1.context.close();
+
+step('G2 数え始めより前の記録は、連続にも最長にも数えない。数え始めの日は設定で変えられる');
+const G2 = await newPage();
+const g2 = G2.page;
+const m2 = mk(g2);
+await openHome(g2, hData({ celebrated: 7 }));
+ok((await streakText(g2)) === '借り直しなし 7日連続（最長 7日）', '初めは7日連続');
+await g2.click('#hb-streak [data-action="h-borrow-add"]');
+await m2.sheetOpen();
+await g2.fill('#hb-date', '2026-12-10');
+await g2.fill('#hb-amount', '1万');
+await submitSheet(g2);
+await g2.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(g2);
+  ok(t.includes('数え始めの日（12月14日）より前の日付なので、連続日数は変わりません。'), '数え始め（12/14）より前の日付：連続は変わらないと伝える');
+  ok(!t.includes('数え直し'), '「数え直し」とは言わない');
+}
+await m2.answer(true);
+await m2.sheetClosed();
+ok((await streakText(g2)) === '借り直しなし 7日連続（最長 7日）', `12/10 の借入を記録しても、連続は 7日のまま：${await streakText(g2)}`);
+ok((await m2.stored()).borrows.length === 1 && (await m2.stored()).debts[0].balance === 110000, '記録は残り、残高は増える（10万 → 11万）');
+// 数え始めのあとの過去の日付：その日で切れる
+await g2.click('#hb-streak [data-action="h-borrow-add"]');
+await m2.sheetOpen();
+await g2.fill('#hb-date', '2026-12-17');
+await g2.fill('#hb-amount', '1000');
+await submitSheet(g2);
+await g2.waitForFunction(() => document.getElementById('modal').open);
+ok((await modalText(g2)).includes('借り直しなしの連続は、7日 → 3日になります。最長も 7日 → 3日になります。'), '12/17 の記録：連続 7日 → 3日、最長も 7日 → 3日（12/14〜12/16 と 12/18〜12/20 が各3日）');
+await m2.answer(true);
+ok((await streakText(g2)) === '借り直しなし 3日連続（最長 3日）', `連続 3日・最長 3日：${await streakText(g2)}`);
+ok((await m2.stored()).habit.celebrated === 0, '連続が短くなったので、お祝い済みは 0 に戻る');
+// 設定：数え始めの日
+await g2.click('[data-action="open-settings"]');
+await g2.waitForSelector('#hb-settings');
+ok((await txt(g2, '#hb-settings .hb-since')) === '2026年12月14日', '設定：数え始め 2026年12月14日');
+await g2.click('[data-action="h-since-edit"]');
+await g2.fill('#hs-date', '2026-12-21');
+await g2.click('#h-since-form button[type="submit"]');
+ok((await g2.textContent('#hs-date-err')) === '今日より後の日にはできません' && (await g2.locator('#h-since-form').count()) === 1, '今日より後の日はエラー（シートは開いたまま）');
+await g2.fill('#hs-date', '2026-12-12');
+await g2.click('#h-since-form button[type="submit"]');
+await g2.waitForSelector('#hb-settings');
+ok((await txt(g2, '#hb-settings .hb-since')) === '2026年12月12日' && (await m2.stored()).habit.since === '2026-12-12', '変えると設定の画面に戻り、2026年12月12日になった');
+await g2.click('[data-action="close-sheet"]');
+ok((await streakText(g2)) === '借り直しなし 3日連続（最長 5日）', `12/12〜12/16 の5日が最長になる：${await streakText(g2)}`);
+await G2.context.close();
+
+step('G3 後払い：名前ごとの支払う日が初期値。支払う期間の自由に使える額が減る（次の期間を見て数字まで）');
+const SRC = [
+  { id: 'ls-1', name: 'テスト後払いA', payDay: 20 },
+  { id: 'ls-2', name: 'テスト後払いB', payDay: 0 },
+];
+const G3 = await newPage();
+const g3 = G3.page;
+const m3 = mk(g3);
+await openApp(g3, hData({ sources: SRC }));
+ok((await hero(g3)) === '170,000円', '今の期間（12/15〜1/14）の自由に使える額：170,000円（25万 − 7万 − 1万）');
+ok(await g3.evaluate(() => document.querySelector('#today-card').firstElementChild.id === 'hb-streak'), '今日のカードの一番上に連続日数の1行');
+ok((await streakText(g3)) === '借り直しなし 7日連続（最長 7日）', `今日のカード：${await streakText(g3)}`);
+await g3.click('.tabbar [data-tab="records"]');
+await g3.click('.hb-add');
+await m3.sheetOpen();
+await g3.click('[data-action="h-borrow-kind"][data-v="later"]');
+{
+  const opts = (await g3.locator('#hb-source option').allInnerTexts()).map(flat);
+  ok(opts.join('/') === 'テスト後払いA/テスト後払いB/ほかの名前（入力する）', `名前の選択肢：${opts.join('/')}`);
+  ok((await g3.inputValue('#hb-due')) === '2027-01-20', '支払う日の初期値：買った日 12/20 の翌月の、名前ごとの支払う日（20日）＝ 2027-01-20');
+  await g3.selectOption('#hb-source', 'ls-2');
+  ok((await g3.inputValue('#hb-due')) === '2027-01-31', '「月末」の名前に変えると、2027-01-31');
+  await g3.selectOption('#hb-source', 'ls-1');
+  ok((await g3.inputValue('#hb-due')) === '2027-01-20', '名前を戻すと 2027-01-20');
+  ok((await g3.locator('#hb-other-wrap').isHidden()) === true, '名前の入力欄は、「ほかの名前」を選ぶまで出ない');
+  await g3.selectOption('#hb-source', '__other');
+  ok((await g3.locator('#hb-other-wrap').isVisible()) === true, '「ほかの名前」を選ぶと入力欄が出る');
+  await g3.click('#h-borrow-form [data-action="h-borrow-kind"][data-v="loan"]');
+  ok((await g3.locator('#hb-source').isHidden()) === true, '「借入」に切り替えると、後払いの項目は隠れる');
+  await g3.click('#h-borrow-form [data-action="h-borrow-kind"][data-v="later"]');
+  await g3.selectOption('#hb-source', 'ls-1');
+  ok((await m3.text('#h-borrow-form')).includes('買ったものは、出費として記録しません'), '後払いのシートに「出費として記録しません」の一言');
+}
+await g3.fill('#hb-due', '2026-12-19');
+await g3.fill('#hb-amount', '2万');
+await submitSheet(g3);
+ok((await g3.textContent('#hb-due-err')) === '買った日より前にはできません', '支払う日が買った日より前だとエラー');
+await g3.fill('#hb-due', '2027-01-20');
+await g3.fill('#hb-memo', 'テストの買い物');
+await submitSheet(g3);
+await g3.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(g3);
+  ok(t.includes('1月20日（支払う日）を含む期間（1月15日〜2月14日）の、自由に使える額が 20,000円 減ります（170,000円 → 150,000円）。'), `支払う期間の自由に使える額：170,000円 → 150,000円：${t.slice(0, 200)}`);
+  ok(t.includes('今日から数え直しになります'), '連続も今日から数え直し');
+  await shot('w393-light-later-dialog', g3, false);
+}
+await m3.answer(true);
+await m3.sheetClosed();
+{
+  const s = await m3.stored();
+  const b = s.borrows[0];
+  ok(s.borrows.length === 1 && b.kind === 'later' && b.source === 'テスト後払いA' && b.date === '2026-12-20' && b.dueDate === '2027-01-20' && b.amount === 20000 && b.payWith === 'budget' && b.debtId === null, '後払いの記録：名前・買った日・支払う日・金額');
+  ok(s.debts[0].balance === 100000, '後払いは、会社の残高を変えない');
+  const row = flat(await g3.locator('.hb-rec').innerText());
+  ok(row.includes('後払い') && row.includes('＋20,000円') && row.includes('テスト後払いA') && row.includes('支払う日 1月20日') && row.includes('テストの買い物'), `記録の一覧：${row}`);
+}
+await g3.click('.tabbar [data-tab="budget"]');
+ok((await hero(g3)) === '170,000円', '今の期間は、変わらない（170,000円。支払う日は次の期間）');
+ok((await streakText(g3)) === '今日は借り直しがありました。明日からまた数えます（最長 6日）', '今日のカードの1行も、0日の言葉');
+await g3.click('[data-action="b-next"]');
+ok((await txt(g3, '.pnav-range')) === '1月15日〜2月14日' && (await hero(g3)) === '150,000円', '次の期間（1/15〜2/14）の自由に使える額：150,000円');
+ok((await g3.locator('.hint', { hasText: '固定費には、後払いの支払い 20,000円（1件）も入っています' }).count()) === 1, '積み上げ棒の下に「後払いの支払い 20,000円（1件）も入っています」');
+await g3.click('details.breakdown summary');
+{
+  const li = flat(await g3.locator('li.hb-bl-later').innerText());
+  ok(li.includes('後払いの支払い') && li.includes('1件') && li.includes('20,000円'), `今月の内訳に自動の1行：${li}`);
+  const h = await g3.locator('.hb-bl-link').boundingBox();
+  ok(h.height >= 44, `タップできる行は44px以上（${Math.round(h.height)}px）`);
+}
+await g3.click('.hb-bl-link');
+ok((await g3.locator('.tabbar [data-tab="records"][aria-current="page"]').count()) === 1 && (await g3.locator('.hb-rec').count()) === 1, '内訳の行をタップすると、記録のタブへ');
+await g3.click('.tabbar [data-tab="budget"]');
+await g3.click('[data-action="b-sub"][data-key="items"]');
+{
+  const row = flat(await g3.locator('.brow', { hasText: '後払いの支払い（自動）' }).innerText());
+  ok(row.includes('1件') && row.includes('20,000円'), `収支の固定費に自動の1行：${row}`);
+  ok((await txt(g3, '#b-totals')).includes('自由に使える額 150,000円'), '収支の合計：自由に使える額 150,000円（次の期間）');
+  await g3.click('.brow:has-text("後払いの支払い（自動）")');
+  ok((await g3.locator('.tabbar [data-tab="records"][aria-current="page"]').count()) === 1, '収支の行をタップしても、記録のタブへ');
+}
+step('G3 後払いの編集と削除：自由に使える額が連動して変わり、削除で元に戻る');
+await g3.locator('.hb-rec [data-action="h-borrow-edit"]').click();
+await m3.sheetOpen();
+ok((await txt(g3, '#sheet h2')) === '借り直しの記録を編集' && (await g3.locator('#h-borrow-form .segmented').count()) === 0, '編集のシート（種類の切り替えは出ない）');
+ok((await g3.inputValue('#hb-amount')) === '20,000' && (await g3.inputValue('#hb-due')) === '2027-01-20', '今の値が入っている');
+await g3.fill('#hb-amount', '3万');
+await submitSheet(g3);
+await m3.sheetClosed();
+ok((await m3.stored()).borrows[0].amount === 30000, '金額を直した（確認ダイアログは出ない）');
+await g3.click('.tabbar [data-tab="budget"]');
+await g3.click('[data-action="b-sub"][data-key="month"]');
+ok((await hero(g3)) === '140,000円', '次の期間の自由に使える額：140,000円（17万 − 3万）');
+await g3.click('.tabbar [data-tab="records"]');
+await g3.locator('.hb-rec [data-action="h-borrow-delete"]').click();
+await g3.waitForFunction(() => document.getElementById('modal').open);
+ok(!(await modalText(g3)).includes('に戻ります。'), '後払いの削除では、残高は戻さない（会社がないので）');
+await m3.answer(true);
+await g3.click('.tabbar [data-tab="budget"]');
+ok((await hero(g3)) === '170,000円' && (await m3.stored()).borrows.length === 0, '削除すると、次の期間も 170,000円に戻る');
+
+step('G3 確定した期間の支払う日：自由に使える額は変わらない（履歴は作り直さない）');
+await g3.click('[data-action="b-now"]');
+await g3.click('.tabbar [data-tab="records"]');
+await g3.click('.hb-add');
+await m3.sheetOpen();
+await g3.click('[data-action="h-borrow-kind"][data-v="later"]');
+await g3.fill('#hb-date', '2026-12-01');
+await g3.fill('#hb-due', '2026-12-05');
+await g3.fill('#hb-amount', '1万');
+await submitSheet(g3);
+await g3.waitForFunction(() => document.getElementById('modal').open);
+{
+  const t = await modalText(g3);
+  ok(t.includes('12月5日（支払う日）を含む期間（11月13日〜12月14日）は、すでに確定しているので、自由に使える額は変わりません。'), `確定した期間：${t.slice(0, 160)}`);
+  ok(t.includes('数え始めの日（12月14日）より前の日付なので、連続日数は変わりません。'), '買った日が数え始めより前なら、連続は変わらないと伝える');
+}
+await m3.answer(false);
+await G3.context.close();
+
+step('G4 設定：後払いの名前（初期3つ・追加・編集・削除・10件まで・同じ名前は不可）');
+const G4 = await newPage();
+const g4 = G4.page;
+const m4 = mk(g4);
+await openHome(g4, hData());
+await g4.click('[data-action="open-settings"]');
+await g4.waitForSelector('#hb-settings');
+const srcRows = async () => (await g4.locator('#hb-settings .brow').allInnerTexts()).map(flat);
+ok((await srcRows()).join('/') === 'キャリア決済 支払う日：毎月 月末/後払いサービス 支払う日：毎月 月末/カードの分割・リボ 支払う日：毎月 月末', `初めの名前3つ（支払う日は月末）：${(await srcRows()).join('/')}`);
+ok((await txt(g4, '#hb-settings .hb-since')) === '2026年12月14日', '数え始めの日が出ている');
+async function addSource(name, day) {
+  await g4.click('[data-action="h-source-add"]');
+  await g4.waitForSelector('#h-source-form');
+  await g4.fill('#hn-name', name);
+  await g4.selectOption('#hn-day', String(day));
+  await g4.click('#h-source-form button[type="submit"]');
+  await g4.waitForSelector('#hb-settings');
+}
+await addSource('テスト新規', 5);
+{
+  const rows = await srcRows();
+  ok(rows.length === 4 && rows[3] === 'テスト新規 支払う日：毎月 5日', `名前を追加（毎月5日）：${rows[3]}`);
+  const s = await m4.stored();
+  ok(s.habit.laterSources.length === 4 && s.habit.laterSources[3].name === 'テスト新規' && s.habit.laterSources[3].payDay === 5, '保存された');
+}
+await g4.click('[data-action="h-source-add"]');
+await g4.waitForSelector('#h-source-form');
+await g4.fill('#hn-name', 'テスト新規');
+await g4.click('#h-source-form button[type="submit"]');
+ok((await g4.textContent('#hn-name-err')) === '同じ名前がすでにあります' && (await g4.locator('#h-source-form').count()) === 1, '同じ名前はエラー');
+await g4.fill('#hn-name', '');
+await g4.click('#h-source-form button[type="submit"]');
+ok((await g4.textContent('#hn-name-err')) === '名前を入れてください', '名前が空はエラー');
+await g4.click('[data-action="close-sheet"]');
+// 編集
+await g4.click('[data-action="open-settings"]');
+await g4.waitForSelector('#hb-settings');
+await g4.locator('#hb-settings .brow', { hasText: 'テスト新規' }).click();
+await g4.waitForSelector('#h-source-form');
+ok((await g4.inputValue('#hn-name')) === 'テスト新規' && (await g4.inputValue('#hn-day')) === '5', '編集のシートに今の値');
+await g4.selectOption('#hn-day', '0');
+await g4.click('#h-source-form button[type="submit"]');
+await g4.waitForSelector('#hb-settings');
+ok((await srcRows())[3] === 'テスト新規 支払う日：毎月 月末', '支払う日を月末に直した');
+// 名前の支払う日が、記録の初期値になる（5日）
+await g4.locator('#hb-settings .brow', { hasText: 'テスト新規' }).click();
+await g4.waitForSelector('#h-source-form');
+await g4.selectOption('#hn-day', '5');
+await g4.click('#h-source-form button[type="submit"]');
+await g4.waitForSelector('#hb-settings');
+await g4.click('[data-action="close-sheet"]');
+await g4.click('#hb-streak [data-action="h-borrow-add"]');
+await m4.sheetOpen();
+await g4.click('[data-action="h-borrow-kind"][data-v="later"]');
+await g4.selectOption('#hb-source', { label: 'テスト新規' });
+ok((await g4.inputValue('#hb-due')) === '2027-01-05', '記録の支払う日の初期値：買った日 12/20 の翌月の 5日 ＝ 2027-01-05');
+await g4.selectOption('#hb-source', '__other');
+await g4.fill('#hb-other', 'ほかの名前テスト');
+await g4.fill('#hb-amount', '500');
+await submitSheet(g4);
+await g4.waitForFunction(() => document.getElementById('modal').open);
+await m4.answer(true);
+ok((await m4.stored()).borrows[0].source === 'ほかの名前テスト' && (await m4.stored()).borrows[0].dueDate === '2027-01-20', '「ほかの名前」で記録できる（支払う日は翌月の同じ日 2027-01-20）');
+// 削除と、10件まで
+await g4.click('[data-action="open-settings"]');
+await g4.waitForSelector('#hb-settings');
+await g4.locator('#hb-settings .brow', { hasText: 'テスト新規' }).click();
+await g4.waitForSelector('#h-source-form');
+await g4.click('[data-action="h-source-delete"]');
+await m4.answer(true);
+await g4.waitForSelector('#hb-settings');
+ok((await srcRows()).length === 3, '名前を削除：3つに戻る');
+ok((await m4.stored()).borrows.length === 1, '記録済みの後払いは、そのまま残る');
+for (let i = 1; i <= 7; i += 1) await addSource(`テスト名${i}`, i);
+ok((await srcRows()).length === 10, '10件まで追加できる');
+ok((await g4.locator('[data-action="h-source-add"]').isDisabled()) && (await txt(g4, '[data-action="h-source-add"]')).includes('10/10'), '10件になったら、追加のボタンは押せない（10/10）');
+{
+  const sizes = await g4.locator('#hb-settings .btn, #hb-settings .brow').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+  ok(sizes.every((h) => h >= 44), `設定の借り直しの節：ボタン・行は44px以上（最小 ${Math.min(...sizes)}px）`);
+}
+await G4.context.close();
+
+// ===============================================================
+// H. 見た目：幅393・360、ライト・ダーク、44px、はみ出しなし
+// ===============================================================
+step('H 見た目：借り直し（長い名前・長いメモ）を幅393・360、ライト・ダークで（目で確認する）');
+const LONGNAME = 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ'; // 30字
+const longBorrows = (zero) => [
+  { id: 'b-1', kind: 'later', debtId: null, source: LONGNAME, date: '2026-12-15', amount: 1234567, memo: 'メモ'.repeat(40), dueDate: '2027-01-20', payWith: 'budget', bonusId: null, createdAt: T0, updatedAt: T0 },
+  { id: 'b-2', kind: 'loan', debtId: 'd-a', source: '', date: '2026-12-16', amount: 987654, memo: 'ABCDEFGHIJ'.repeat(10), dueDate: null, payWith: 'budget', bonusId: null, createdAt: T0, updatedAt: T0 },
+  ...(zero ? [{ id: 'b-3', kind: 'loan', debtId: 'd-a', source: '', date: '2026-12-20', amount: 3000, memo: '', dueDate: null, payWith: 'budget', bonusId: null, createdAt: '2026-12-20T00:00:00.000Z', updatedAt: T0 }] : []),
+];
+async function reviewHb(label, opts, width, zero) {
+  const c = await newPage({ viewport: { width, height: 800 }, ...opts });
+  const p = c.page;
+  const mm = mk(p);
+  const small = (sel) => p.evaluate((q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length > 0).map((e) => ({ c: e.className || e.tagName, h: Math.round(e.getBoundingClientRect().height), w: Math.round(e.getBoundingClientRect().width) })).filter((r) => r.h < 44 || r.w < 44), sel);
+  const clipped = (sel) => p.evaluate((q) => [...document.querySelectorAll(q)].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName), sel);
+  const data = hData({ debts: [{ ...DA, name: LONGNAME }, DB, DC], borrows: longBorrows(zero), sources: [{ id: 'ls-1', name: LONGNAME, payDay: 20 }], celebrated: 7 });
+  await openHome(p, data);
+  // ホーム
+  ok(await noOverflow(p), `${label}：ホームは横にはみ出さない`);
+  ok((await clipped('.hb-streak, .hb-streak-main, .hb-streak-text')).length === 0, `${label}：連続日数の文字が切れていない`);
+  ok((await small('.hb-streak .btn')).length === 0, `${label}：「借り直しを記録」は44px以上`);
+  await shot(`${label}-home`, p);
+  // 家計「今月」の今日のカード
+  await p.click('.tabbar [data-tab="budget"]');
+  await p.waitForSelector('#today-card');
+  ok(await noOverflow(p) && (await clipped('.hb-streak-line, .hb-streak-text')).length === 0, `${label}：今月の今日のカードの連続日数：はみ出し・切れなし`);
+  await shot(`${label}-month`, p, false);
+  // 記録タブ
+  await p.click('.tabbar [data-tab="records"]');
+  ok(await noOverflow(p), `${label}：記録タブは横にはみ出さない`);
+  {
+    const cl = await clipped('.hb-rec, .hb-rec .rec-main, .hb-rec .rec-name, .hb-rec .rec-sub');
+    ok(cl.length === 0, `${label}：借り直しの行の文字が切れていない（長い名前・長いメモ）${cl.length ? `：${cl.join(',')}` : ''}`);
+  }
+  ok((await small('.hb-rec-tools .icon-btn, .hb-add')).length === 0, `${label}：編集・削除・「借り直しを記録」は44px以上`);
+  await shot(`${label}-records`, p);
+  // 記録のシート（借入）→ 確認ダイアログ
+  await p.click('.hb-add');
+  await mm.sheetOpen();
+  await p.fill('#hb-amount', '12345');
+  ok(await noOverflow(p), `${label}：借入のシートも横にはみ出さない`);
+  {
+    const sm = await small('#h-borrow-form .btn, #h-borrow-form .segmented button, #h-borrow-form .input');
+    ok(sm.length === 0, `${label}：シートの入力欄・ボタンは44px以上${sm.length ? JSON.stringify(sm) : ''}`);
+  }
+  await shot(`${label}-sheet-loan`, p, false);
+  await submitSheet(p);
+  await p.waitForFunction(() => document.getElementById('modal').open);
+  const box = await p.evaluate(() => { const r = document.getElementById('modal').getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: innerWidth, h: innerHeight }; });
+  ok(box.l >= 0 && box.r <= box.w && box.t >= 0 && box.b <= box.h, `${label}：確認ダイアログが画面に収まる（${Math.round(box.l)}〜${Math.round(box.r)} / ${box.w}、${Math.round(box.t)}〜${Math.round(box.b)} / ${box.h}）`);
+  ok((await small('#modal .btn')).length === 0, `${label}：ダイアログのボタンは44px以上`);
+  ok((await p.evaluate(() => [...document.querySelectorAll('#modal .hb-impact li')].filter((e) => e.scrollWidth > e.clientWidth + 1).length)) === 0, `${label}：ダイアログの各行（長い会社名）が、はみ出さない`);
+  await shot(`${label}-dialog-loan`, p, false);
+  await mm.answer(false);
+  // 後払い
+  await p.click('#h-borrow-form [data-action="h-borrow-kind"][data-v="later"]');
+  await p.fill('#hb-amount', '12345');
+  ok(await noOverflow(p) && (await small('#h-borrow-form .btn, #h-borrow-form .segmented button, #h-borrow-form .input')).length === 0, `${label}：後払いのシート：はみ出しなし・44px以上`);
+  await shot(`${label}-sheet-later`, p, false);
+  await submitSheet(p);
+  await p.waitForFunction(() => document.getElementById('modal').open);
+  await shot(`${label}-dialog-later`, p, false);
+  await mm.answer(false);
+  await p.click('#sheet [data-action="close-sheet"]');
+  // 設定
+  await p.click('[data-action="open-settings"]');
+  await p.waitForSelector('#hb-settings');
+  await p.locator('#hb-settings').scrollIntoViewIfNeeded();
+  ok(await noOverflow(p) && (await clipped('#hb-settings .brow, #hb-settings .brow-name, #hb-settings .brow-sub')).length === 0, `${label}：設定の借り直しの節：はみ出し・切れなし`);
+  await shot(`${label}-settings`, p, false);
+  await c.context.close();
+}
+await reviewHb('w393-light', {}, 393, false);
+await reviewHb('w393-dark', { colorScheme: 'dark' }, 393, true);
+await reviewHb('w360-light', {}, 360, true);
+await reviewHb('w360-dark', { colorScheme: 'dark' }, 360, false);
+
 
 console.log('\n---- コンソールのエラー・警告 ----');
 console.log(problems.length ? problems.join('\n') : '（なし）');

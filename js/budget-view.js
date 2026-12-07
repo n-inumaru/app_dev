@@ -23,7 +23,7 @@ import {
 } from './budget.js';
 import { BUDGET_LIMITS, getPref, setPref, uid } from './storage.js';
 import { icon } from './icons.js';
-import { closeSheet, confirmDialog, openSheet, setError, sheetHead, toast, yenField } from './ui.js';
+import { calmEnter, closeSheet, confirmDialog, openSheet, setError, sheetHead, toast, yenField } from './ui.js';
 import { createSpendsView } from './budget-spends.js';
 import { createQuickView } from './budget-quick.js';
 import { createHistoryView } from './budget-history.js';
@@ -118,20 +118,6 @@ function readYen(id, { min = 0, required = true, label = '金額', max = BUDGET_
   return { value: v };
 }
 
-/**
- * 入力シートの Enter のキー：保存せずに、キーボードを閉じるだけにする（Android の Chrome で、Enter を押すたびに保存されるのを防ぐ）。
- * 保存は「保存する」ボタンだけ。日本語の変換中の Enter（文字の確定）は、そのまま通す。入力欄の Enter のキーは「完了」の表示にする。
- * 出費のシートと同じ動き（フェーズ3の「14」の12）。スイッチ（チェックボックス）の Enter は、今までどおり。
- */
-function calmEnter(form) {
-  for (const input of $$('input.input', form)) input.setAttribute('enterkeyhint', 'done');
-  form.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT' || e.target.type === 'checkbox') return;
-    e.preventDefault();
-    e.target.blur();
-  });
-}
-
 const segValue = (form, name) => $(`[data-seg="${name}"] [aria-pressed="true"]`, form)?.dataset.v;
 const chipValues = (form, name) => $$(`[data-chips="${name}"] [aria-pressed="true"]`, form).map((b) => Number(b.dataset.v));
 
@@ -146,7 +132,7 @@ function applyVisibility(form) {
 
 // =====================================================================
 
-export function createBudgetView({ getData, persist, rerender }) {
+export function createBudgetView({ getData, persist, rerender, streakHtml = () => '' }) {
   const settings = () => getData().budget.settings;
   const currentPeriod = () => {
     const s = settings();
@@ -309,6 +295,7 @@ export function createBudgetView({ getData, persist, rerender }) {
     const pcts = negative ? values.map(() => 0) : shares(values);
     const parts = PARTS.map((p, i) => ({ ...p, value: values[i], pct: pcts[i] })).filter((p) => p.value > 0);
     const debtLine = a.fixedLines.find((l) => l.kind === 'debt');
+    const laterLine = a.fixedLines.find((l) => l.kind === 'later');
 
     let visual;
     if (negative) {
@@ -335,7 +322,8 @@ export function createBudgetView({ getData, persist, rerender }) {
       <div class="sbar" role="group" aria-label="${esc(`収入の使い道。${label}`)}">${blocks}</div>
       <div class="bar-readout" id="bar-readout" aria-live="polite">棒をタップすると、その額が出ます。</div>
       <ul class="legend legend-parts">${legend}</ul>
-      ${debtLine ? `<p class="hint">固定費には、借入の返済 ${yen(debtLine.amount)}（${debtLine.companies}社）が入っています。</p>` : ''}`;
+      ${debtLine ? `<p class="hint">固定費には、借入の返済 ${yen(debtLine.amount)}（${debtLine.companies}社）が入っています。</p>` : ''}
+      ${laterLine ? `<p class="hint">固定費には、後払いの支払い ${yen(laterLine.amount)}（${laterLine.count}件）も入っています。</p>` : ''}`;
     }
 
     const tableRows = [
@@ -368,12 +356,16 @@ export function createBudgetView({ getData, persist, rerender }) {
     if (l.kind === 'uses') notes.push(`${yen(l.unit)} × ${l.count}回`);
     if (l.kind === 'periodic' && l.mode === 'spread') notes.push('月割りで積み立て');
     if (l.kind === 'debt') notes.push(`${l.companies}社`);
+    if (l.kind === 'later') notes.push(`${l.count}件`);
     return notes.length ? `<small>${esc(notes.join('・'))}</small>` : '';
   }
 
   function breakdownHtml(a) {
+    // 後払いの支払い（自動の行）は、タップすると記録のタブへ（借り直しの記録を見られる）
     const row = (l) =>
-      `<li><span class="bl-name">${esc(l.name)}${lineNote(l)}${l.overridden ? '<span class="tag accent">この期間だけ変更</span>' : ''}</span><span class="bl-amt">${yen(l.amount)}</span></li>`;
+      l.kind === 'later'
+        ? `<li class="hb-bl-later"><button type="button" class="hb-bl-link" data-goto="records"><span class="bl-name">${esc(l.name)}${lineNote(l)}<small>タップすると、記録のタブへ</small></span><span class="bl-amt">${yen(l.amount)}</span></button></li>`
+        : `<li><span class="bl-name">${esc(l.name)}${lineNote(l)}${l.overridden ? '<span class="tag accent">この期間だけ変更</span>' : ''}</span><span class="bl-amt">${yen(l.amount)}</span></li>`;
     const inc = a.incomeLines.length ? a.incomeLines.map(row).join('') : '<li class="bl-empty">この期間に入る収入はありません</li>';
     const fx = a.fixedLines.length ? a.fixedLines.map(row).join('') : '<li class="bl-empty">この期間に払う固定費はありません</li>';
     return `
@@ -416,6 +408,7 @@ export function createBudgetView({ getData, persist, rerender }) {
     commit,
     rerender,
     quick,
+    streakHtml,
     kit: { textField, readYen, md, money, moneyYen, brow, shares, pctText, nowISO, refreshForm, calmEnter },
   });
 
@@ -522,12 +515,21 @@ export function createBudgetView({ getData, persist, rerender }) {
           amount: yen(debtLine.amount),
         })
       : '';
+    const laterLine = a.fixedLines.find((l) => l.kind === 'later');
+    const laterRow = laterLine
+      ? brow({
+          attrs: 'data-goto="records"',
+          name: '後払いの支払い（自動）',
+          sub: `この期間に支払う日が来る後払い ${laterLine.count}件の合計。記録のタブで変えます`,
+          amount: yen(laterLine.amount),
+        })
+      : '';
     const groups = FIXED_CATEGORIES.map((c) => ({ c, items: b.fixed.filter((f) => f.category === c.key) }))
       .filter((g) => g.items.length)
       .map((g) => {
         const rows = g.items
           .map((it) => {
-            const line = a.fixedLines.find((l) => l.id === it.id && l.kind !== 'debt');
+            const line = a.fixedLines.find((l) => l.id === it.id && l.kind !== 'debt' && l.kind !== 'later');
             let sub = fixedSub(it, line);
             let muted = false;
             if (it.enabled === false) {
@@ -555,8 +557,8 @@ export function createBudgetView({ getData, persist, rerender }) {
     <section class="card">
       <h2 class="card-title">固定費</h2>
       <p class="card-sub">家賃・通信費・保険など。年払いは「払う月にまとめて」入れます。昼食のように「単価×回数」で入れたものは、あとで出費として記録しなくて大丈夫です。</p>
-      ${debtRow ? `<div class="brow-list">${debtRow}</div>` : ''}
-      ${groups || (debtRow ? '' : '<p class="empty-text">まだ固定費が入っていません</p>')}
+      ${debtRow || laterRow ? `<div class="brow-list">${debtRow}${laterRow}</div>` : ''}
+      ${groups || (debtRow || laterRow ? '' : '<p class="empty-text">まだ固定費が入っていません</p>')}
       <button type="button" class="btn btn-block mt-12" data-action="b-fixed-add">${icon('plus')}固定費を追加</button>
     </section>`;
   }
@@ -842,7 +844,7 @@ export function createBudgetView({ getData, persist, rerender }) {
     const period = currentPeriod();
     const kind = it?.kind ?? 'monthly';
     const u = it?.uses ?? { by: 'weekdays', days: WEEKDAYS_DEFAULT, skipHolidays: true, count: 0 };
-    const line = it ? periodAmounts(data, period).fixedLines.find((l) => l.id === it.id && l.kind !== 'debt') : null;
+    const line = it ? periodAmounts(data, period).fixedLines.find((l) => l.id === it.id && l.kind !== 'debt' && l.kind !== 'later') : null;
     let override = '';
     if (line) {
       override =

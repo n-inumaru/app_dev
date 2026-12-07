@@ -3010,3 +3010,226 @@ dialog::backdrop {
     transition: none !important;
   }
 }
+
+/* ---- 借り直しの記録・借り直しなし ○日連続（.hb-*） ---- */
+
+/* ホームの一番上のカード。ふだんは緑。借り直した日は、赤にはせず、青（アクセント）にして、責めない */
+.hb-streak {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  border-color: color-mix(in srgb, var(--good-ink) 35%, transparent);
+  background: var(--good-wash);
+  color: var(--good-ink);
+}
+
+.hb-streak.is-zero {
+  border-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.hb-streak-main {
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  gap: 8px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.hb-streak-main .icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.hb-streak-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hb-streak-text strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hb-best {
+  margin-left: 2px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.hb-streak-quiet {
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.hb-streak .btn {
+  min-height: 44px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+/* 家計「今月」の今日のカードの中の1行 */
+.hb-streak-line {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--good-ink) 35%, transparent);
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.hb-streak-line.is-zero {
+  border-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
+}
+
+.hb-streak-line .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.hb-streak-line .hb-streak-text strong {
+  font-size: 17px;
+}
+
+/* 記録タブの「借り直しを記録」 */
+.hb-add {
+  margin-bottom: 14px;
+}
+
+/* 一覧の借り直しの行：赤＋「＋」の印＋「借入」「後払い」の文字。長い名前・長いメモは折り返す */
+.hb-rec {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.hb-rec .rec-sub {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 確認ダイアログの「項目名 → 値」：項目名は折り返さず、長い値だけ折り返す */
+.hb-impact li {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.hb-impact li {
+  min-width: 0;
+}
+
+.hb-impact li span {
+  white-space: nowrap;
+}
+
+.hb-impact li span.hb-wrap {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.hb-impact li strong {
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.hb-tag {
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+}
+
+.hb-amt {
+  color: var(--critical-ink);
+}
+
+.hb-rec-tools {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: flex;
+  align-items: center;
+}
+
+.hb-rec-tools .rec-del {
+  grid-column: auto;
+  grid-row: auto;
+}
+
+.hb-rec-tools .icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* シート・ダイアログ */
+.hb-fixed {
+  margin: 0;
+  font-weight: 700;
+}
+
+.hb-fixed small {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.hb-due-hint {
+  margin: -4px 0 12px;
+}
+
+.hb-streak-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+.hb-sub {
+  margin: 16px 0 6px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.hb-since {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 家計「今月」の内訳：後払いの支払いの行（タップで記録タブへ） */
+.bl-list li.hb-bl-later {
+  padding: 0;
+}
+
+.hb-bl-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.hb-bl-link:active {
+  background: var(--surface-2);
+}

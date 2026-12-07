@@ -25,9 +25,10 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
  * @param {(message?: string, opts?: {keep?: boolean}) => boolean} deps.commit   家計のデータの保存（keep なら、シートを閉じない）
  * @param {() => void} deps.rerender
  * @param {object} deps.quick  1タップの記録と記録し忘れのお知らせ（js/budget-quick.js）。今日のカードに組み込む
+ * @param {() => string} deps.streakHtml  「借り直しなし ○日連続」の1行（js/habit-view.js）。今日のカードの一番上に入れる
  * @param {object} deps.kit   budget-view.js と共有する表示の部品
  */
-export function createSpendsView({ getData, currentPeriod, commit, rerender, quick, kit }) {
+export function createSpendsView({ getData, currentPeriod, commit, rerender, quick, streakHtml = () => '', kit }) {
   const { textField, readYen, md, money, moneyYen, brow, shares, pctText, nowISO, refreshForm, calmEnter } = kit;
 
   // 「もっと見る」で増やした件数（見ている期間ごと。期間を変えたら100件に戻る）
@@ -87,6 +88,7 @@ export function createSpendsView({ getData, currentPeriod, commit, rerender, qui
     return `
     ${quick.askHtml()}
     <section class="card today-card" id="today-card">
+      ${streakHtml()}
       ${top}
       ${quick.blockHtml()}
       <div class="stats">${stats}</div>

@@ -98,6 +98,20 @@ export function setError(id, text) {
   }
 }
 
+/**
+ * 入力シートの Enter のキー：保存せずに、キーボードを閉じるだけにする（Android の Chrome で、Enter を押すたびに保存されるのを防ぐ）。
+ * 保存は「保存する」ボタンだけ。日本語の変換中の Enter（文字の確定）は、そのまま通す。入力欄の Enter のキーは「完了」の表示にする。
+ * 出費のシートと同じ動き（フェーズ3の「14」の12）。スイッチ（チェックボックス）の Enter は、今までどおり。
+ */
+export function calmEnter(form) {
+  for (const input of [...form.querySelectorAll('input.input')]) input.setAttribute('enterkeyhint', 'done');
+  form.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT' || e.target.type === 'checkbox') return;
+    e.preventDefault();
+    e.target.blur();
+  });
+}
+
 // ---- 確認ダイアログ ----
 
 /** @returns {Promise<boolean>} */
