@@ -26,6 +26,8 @@ const PATHS = {
   'arrow-up': '<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>',
   'arrow-down': '<path d="M12 5v14"/><path d="m18 13-6 6-6-6"/>',
   minus: '<path d="M5 12h14"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
   'chevron-left': '<path d="m15 18-6-6 6-6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
 };

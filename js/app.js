@@ -42,6 +42,7 @@ import { createHabitView } from './habit-view.js';
 import { createBonusView } from './bonus-view.js';
 import { extraGuide, isBudgetEmpty } from './budget.js';
 import { parseISO } from './dates.js';
+import * as notify from './notify.js';
 import {
   setupDialogs,
   openSheet,
@@ -57,7 +58,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const RELOCK_AFTER_MS = 60 * 1000; // アプリから離れて1分でロック
 const TITLES = { home: '完済ナビ', plan: '返し方の提案', forecast: '完済の予測', records: '返済の記録', budget: '家計' };
 
@@ -95,6 +96,8 @@ function persist({ touch = true } = {}) {
     return false;
   }
   requestPersist();
+  // 夜の通知のための「今日の記録の状況」（件数・0円の日・連続日数だけ）。出費・0円の日・借り直しの保存は、みなここを通る（設計書「3.7」）
+  notify.writeFlags(data);
   return true;
 }
 
@@ -1209,6 +1212,7 @@ async function openSettings() {
   const pkSupported = await lock.passkeySupported();
   const last = data.meta.lastBackupAt;
   const standalone = matchMedia('(display-mode: standalone)').matches;
+  const nt = await notify.status();
   let lockHtml;
   if (st.enabled) {
     let pk;
@@ -1245,6 +1249,7 @@ async function openSettings() {
         </div>
         <p class="hint">書き出したファイルは暗号化されません。人に見られない場所に保存してください。機種変更のときは、このファイルを新しいスマホで読み込みます。</p>
       </section>
+      ${notifyHtml(nt)}
       ${
         ui.installPrompt && !standalone
           ? `<section class="set-sec">
@@ -1279,11 +1284,121 @@ async function openSettings() {
       </section>
       <section class="set-sec">
         <h3 class="set-title">${icon('trash')}データ</h3>
-        <p class="set-text">データはこのスマホのブラウザの中だけに保存され、外部には送られません。</p>
+        <p class="set-text">データはこのスマホのブラウザの中だけに保存され、外部には送られません（夜の通知を使うときも、外に出るのは通知の送り先の情報だけです）。</p>
         <button type="button" class="btn btn-danger btn-block" data-action="wipe">すべてのデータを消す</button>
       </section>
       <p class="version">完済ナビ v${APP_VERSION}</p>
     </div>`);
+}
+
+/**
+ * 設定の「夜の通知」の節（設計書「3.7」）。nt＝notify.status() の結果。
+ * 購読情報は、ユーザーがコピーして GitHub の非公開リポジトリの secret に手で貼る（アプリからは送らない）
+ */
+function notifyHtml(nt) {
+  const timeNote = '<p class="hint">通知の時刻（毎晩22時ごろ）は、送る側（GitHub の定時実行）で決まるので、アプリの中では変えられません。少し遅れることがあり、まれに届かない日もあります（その日は、アプリの中のお知らせで気づけます）。</p>';
+  let body;
+  if (!nt.supported) {
+    body = '<p class="set-text">この端末・ブラウザでは、通知を使えません。</p>';
+  } else if (nt.permission === 'denied') {
+    body = `
+      <div class="set-row"><span>夜の通知</span><span class="tag">オフ（許可されていません）</span></div>
+      <p class="set-text nt-help">通知が許可されていません。直し方：ホーム画面の完済ナビのアイコンを長押し →「アプリ情報」→「通知」をオンにします（ブラウザで開いているときは、アドレスバーの左のアイコン →「権限」→「通知」を許可）。直したら、設定を開き直してください。</p>`;
+  } else if (nt.subscribed) {
+    body = `
+      <div class="set-row"><span>夜の通知</span><span class="tag good">${icon('check')}オン</span></div>
+      <div class="btn-col">
+        <button type="button" class="btn btn-primary" data-action="nt-copy">${icon('copy')}購読情報をコピー</button>
+        <button type="button" class="btn" data-action="nt-test">${icon('bell')}テスト通知</button>
+        <button type="button" class="btn" data-action="nt-off">通知をやめる</button>
+      </div>
+      <p class="hint">コピーした購読情報は、GitHub の非公開リポジトリの secret「PUSH_SUBSCRIPTION」に貼ります。購読し直したときは、貼り直してください。テスト通知は、夜と同じ文の通知を今すぐ出します（GitHub は使いません）。</p>
+      <details class="nt-detail">
+        <summary>購読情報を見る</summary>
+        <textarea class="input nt-json" id="nt-json" readonly rows="5" aria-label="購読情報">${esc(nt.json)}</textarea>
+      </details>`;
+  } else {
+    body = `
+      <div class="set-row"><span>夜の通知</span><span class="tag">オフ</span></div>
+      <p class="set-text">毎晩22時ごろ、今日の出費を記録したかを知らせます（記録した日は「今日の記録 OK」）。外に出るのは、通知の送り先の情報だけです。出費・残高などのデータは出ません。</p>
+      <div class="btn-col">
+        <button type="button" class="btn btn-primary" data-action="nt-on">${icon('bell')}夜の通知を使う</button>
+        ${nt.permission === 'granted' ? `<button type="button" class="btn" data-action="nt-test">${icon('bell')}テスト通知</button>` : ''}
+      </div>`;
+  }
+  return `
+      <section class="set-sec" id="nt-settings">
+        <h3 class="set-title">${icon('bell')}夜の通知</h3>
+        ${body}
+        ${nt.supported ? timeNote : ''}
+      </section>`;
+}
+
+async function refreshNotifySettings() {
+  await refreshSettings();
+  $('#nt-settings')?.scrollIntoView({ block: 'nearest' });
+}
+
+async function turnOnNotify() {
+  const r = await notify.subscribe();
+  if (r.ok) {
+    await refreshNotifySettings();
+    toast('夜の通知の準備ができました。「購読情報をコピー」で、GitHub の secret に貼ってください', 5000);
+    return;
+  }
+  if (r.reason === 'denied') {
+    await refreshNotifySettings();
+    await alertDialog({ title: '通知が許可されませんでした', message: 'このままでは夜の通知を出せません。「夜の通知」の節の直し方で、通知を許可してください。' });
+  } else if (r.reason === 'dismissed') {
+    toast('通知の許可が選ばれませんでした。もう一度押すと、また聞きます');
+  } else if (r.reason === 'unsupported') {
+    toast('この端末・ブラウザでは、通知を使えません');
+  } else {
+    await alertDialog({
+      title: '通知の準備ができませんでした',
+      message: `電波のよい所で、もう一度押してください。続くときは、Chrome を最新にしてください。\n（${r.message || 'エラー'}）`,
+    });
+  }
+}
+
+async function copySubscription() {
+  const st = await notify.status();
+  if (!st.subscribed) {
+    await refreshNotifySettings();
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(st.json);
+    toast('購読情報をコピーしました');
+  } catch {
+    const d = $('.nt-detail');
+    if (d) d.open = true;
+    const ta = $('#nt-json');
+    ta?.focus();
+    ta?.select();
+    toast('コピーできませんでした。「購読情報を見る」の欄を長押しして、全部選んでコピーしてください', 5000);
+  }
+}
+
+async function testNotify() {
+  try {
+    await notify.testNotify(data);
+    toast('テスト通知を出しました');
+  } catch (e) {
+    toast(`テスト通知を出せませんでした（${e?.message || e}）`, 5000);
+  }
+}
+
+async function turnOffNotify() {
+  const ok = await confirmDialog({
+    title: '夜の通知をやめますか？',
+    message: 'このスマホの購読を解除します。\nGitHub の送る側も止めてください（secret の PUSH_SUBSCRIPTION を消す）。止めないと、毎晩「購読が切れています」という失敗のメールが届きます。',
+    okLabel: 'やめる',
+  });
+  if (!ok) return;
+  const done = await notify.unsubscribe();
+  await refreshNotifySettings();
+  toast(done ? '夜の通知をやめました' : '購読を解除できませんでした。もう一度試してください');
 }
 
 const settingsOpen = () => !!$('#settings-root');
@@ -1457,13 +1572,14 @@ async function wipeAll() {
   closeAllDialogs();
   if (ui.locked) unlock();
   else render();
+  await notify.clearAll(); // 夜の通知の「今日の記録の状況」と、購読も消す（画面を描き直したあと）
   toast('すべてのデータを消しました');
 }
 
 async function confirmWipe() {
   const ok = await confirmDialog({
     title: 'すべてのデータを消しますか？',
-    message: '会社・返済の記録・家計・ロックの設定がすべて消えます。元には戻せません。\n（バックアップのファイルがあれば、読み込んで戻せます。ロックの設定は戻りません）',
+    message: '会社・返済の記録・家計・ロックの設定がすべて消えます。夜の通知の購読も解除します。元には戻せません。\n（バックアップのファイルがあれば、読み込んで戻せます。ロックの設定は戻りません）',
     okLabel: 'すべて消す',
     danger: true,
   });
@@ -1702,6 +1818,18 @@ async function onClick(e) {
     case 'wipe':
       confirmWipe();
       break;
+    case 'nt-on':
+      await turnOnNotify();
+      break;
+    case 'nt-copy':
+      await copySubscription();
+      break;
+    case 'nt-test':
+      await testNotify();
+      break;
+    case 'nt-off':
+      await turnOffNotify();
+      break;
     case 'install': {
       const ev = ui.installPrompt;
       if (!ev) break;
@@ -1815,6 +1943,15 @@ function registerServiceWorker() {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (hadController) toast('新しいバージョンになりました。次に開いたときから使えます');
   });
+  // 夜の通知を押したとき、開いている完済ナビに sw.js から届く：家計の「今月」へ（ロック中なら、解除のあと）
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.type !== 'kanzai-open' || e.data.target !== 'spend') return;
+    launchTarget = 'spend';
+    if (ui.locked) return;
+    closeAllDialogs();
+    render();
+  });
+  navigator.serviceWorker.startMessages();
 }
 
 function init() {
@@ -1844,6 +1981,7 @@ function init() {
     if (!ui.locked) render();
   });
   registerServiceWorker();
+  notify.writeFlags(data); // 日付が変わっていても、開いたときに今日の状況にしておく
   budgetView.closePeriods(); // 閉じている間に終わった期間の結果を確定する（ロック中でも行う。画面には何も出さない）
 
   if (lock.isEnabled()) showLockScreen();

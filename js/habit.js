@@ -347,6 +347,20 @@ export function recordStatus(data, today, opts = {}) {
   return { today: t, yesterday: { ...y, ask }, late: t.missing && typeof opts.hour === 'number' && opts.hour >= LATE_HOUR };
 }
 
+// ---- 3.7 プッシュ通知：端末の中の「今日の記録の状況」（kanzai-flags） ----
+
+/**
+ * サービスワーカーが夜の通知の文を決めるための、小さな状況（設計書 3.7）。金額・名前は入れない。
+ * - count＝今日の出費の件数、zero＝今日を「0円の日」にしたか
+ * - streak＝借り直しなしの連続日数（数え始めていなければ null）
+ * @returns {{date: string, count: number, zero: boolean, streak: number|null}}
+ */
+export function flagsOf(data, today) {
+  const t = recordStatus(data, today).today;
+  const s = streakOf(data, today);
+  return { date: today, count: t.count, zero: t.zero, streak: s.started ? s.days : null };
+}
+
 // ---- 3.1 1タップ記録 ----
 
 /**

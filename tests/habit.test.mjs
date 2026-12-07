@@ -14,6 +14,7 @@ import {
   bonusProgress,
   borrowedDebt,
   defaultDueDate,
+  flagsOf,
   laterImpact,
   loanImpact,
   milestoneOf,
@@ -735,4 +736,27 @@ test('今進めている計画：まだ返していない行があって、終�
   // 入力を書き換えない
   const frozen = deepFreeze(progressData(rows));
   assert.doesNotThrow(() => activeBonusPlan(frozen));
+});
+
+// ---- 3.7 プッシュ通知の「今日の記録の状況」（kanzai-flags） ----
+
+test('通知の状況：今日の出費の件数・0円の日・連続日数だけを持ち、金額や名前は入れない', () => {
+  const today = '2026-12-20';
+  const base = { settings: { payday: 15, shiftEarly: true }, habit: { since: '2026-12-01' } };
+  // 記録なし：0件・0円の日でない・連続は 12/1〜12/20 の20日
+  assert.deepEqual(flagsOf(makeData(base), today), { date: today, count: 0, zero: false, streak: 20 });
+  // 記録あり：今日の分だけ数える（昨日・明日の出費は数えない）
+  const spends = [spend({ date: today, amount: 500, memo: 'テスト昼食' }), spend({ date: today, amount: 300 }), spend({ date: '2026-12-19', amount: 900 }), spend({ date: '2026-12-21', amount: 100 })];
+  const f = flagsOf(makeData({ ...base, spends }), today);
+  assert.deepEqual(f, { date: today, count: 2, zero: false, streak: 20 });
+  assert.deepEqual(Object.keys(f).sort(), ['count', 'date', 'streak', 'zero']);
+  assert.ok(!JSON.stringify(f).includes('テスト'), '名前は入らない');
+  // 0円の日
+  assert.deepEqual(flagsOf(makeData({ ...base, zeroDays: [today] }), today), { date: today, count: 0, zero: true, streak: 20 });
+  // 借り直した日は0日。数え始めていなければ null
+  assert.equal(flagsOf(makeData({ ...base, borrows: [later({ date: today })] }), today).streak, 0);
+  assert.equal(flagsOf(makeData({ ...base, borrows: [later({ date: '2026-12-15' })] }), today).streak, 5);
+  assert.equal(flagsOf(makeData({ settings: base.settings }), today).streak, null);
+  // データを書き換えない
+  assert.doesNotThrow(() => flagsOf(deepFreeze(makeData({ ...base, spends })), today));
 });

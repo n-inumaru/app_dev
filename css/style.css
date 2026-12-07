@@ -1525,6 +1525,28 @@ details[open] > summary::before {
   color: var(--ink);
 }
 
+/* ---- 設定：夜の通知（.nt-*） ---- */
+
+.nt-detail {
+  margin-top: 8px;
+}
+
+.nt-json {
+  display: block;
+  min-height: 112px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-all;
+  resize: vertical;
+}
+
+.nt-help {
+  line-height: 1.7;
+}
+
 .version {
   margin-top: 8px;
   color: var(--muted);
