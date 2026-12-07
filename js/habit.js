@@ -251,6 +251,62 @@ export function bonusPlan(data, input, today) {
   };
 }
 
+// ---- 3.4 ボーナスの返済計画の進み具合 ----
+
+/**
+ * ボーナスの返済計画の進み具合（設計書 3.4）。入れ先（allocation）の行ごとに、返したか・まだか・会社がもう無いかを見る。
+ * - done＝「返した」で返済の記録ができている行（recordId が実在する）
+ * - pending＝まだ返していない行（会社があって、残高が0より大きい）。額は、今の残高までに切る（残高が減っていたとき）
+ * - 会社が見つからない行（missing）・残高が0になった行（settled）は、返すものがないので、pending に数えない
+ * @returns {{rows: {debtId, name, planned, amount, recordId, record, done, missing, settled, pending, balance}[], pending: number, pendingAmount: number, doneCount: number, finished: boolean}}
+ */
+export function bonusProgress(data, bonus) {
+  const rows = (bonus.allocation || []).map((a) => {
+    const debt = (data.debts || []).find((d) => d.id === a.debtId) || null;
+    const record = a.recordId ? ((data.records || []).find((r) => r.id === a.recordId) ?? null) : null;
+    const done = Boolean(record);
+    const balance = debt ? toInt(debt.balance) : 0;
+    const missing = !debt;
+    const settled = !done && !missing && balance <= 0;
+    const pending = !done && !missing && !settled;
+    return {
+      debtId: a.debtId,
+      name: debt ? debt.name : '（削除した会社）',
+      planned: toYen(a.amount),
+      amount: pending ? Math.min(toYen(a.amount), balance) : toYen(a.amount),
+      recordId: done ? a.recordId : null,
+      record,
+      done,
+      missing,
+      settled,
+      pending,
+      balance,
+    };
+  });
+  const pendingRows = rows.filter((r) => r.pending);
+  return {
+    rows,
+    pending: pendingRows.length,
+    pendingAmount: pendingRows.reduce((s, r) => s + r.amount, 0),
+    doneCount: rows.filter((r) => r.done).length,
+    finished: pendingRows.length === 0,
+  };
+}
+
+/**
+ * 今進めているボーナスの返済計画（1つだけ。設計書 3.4「計画は1つずつ」）：まだ終わりにしていなくて（doneAt なし）、返していない行がある、一番新しいボーナス。なければ null
+ * @returns {{bonus, progress}|null}
+ */
+export function activeBonusPlan(data) {
+  const list = (data.bonuses || [])
+    .filter((b) => !b.doneAt)
+    .map((bonus) => ({ bonus, progress: bonusProgress(data, bonus) }))
+    .filter((x) => !x.progress.finished);
+  if (!list.length) return null;
+  list.sort((a, b) => (a.bonus.date < b.bonus.date ? 1 : a.bonus.date > b.bonus.date ? -1 : a.bonus.createdAt < b.bonus.createdAt ? 1 : -1));
+  return list[0];
+}
+
 // ---- 3.5 解約待ちの会社 ----
 
 /**

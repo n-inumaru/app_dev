@@ -3233,3 +3233,388 @@ dialog::backdrop {
 .hb-bl-link:active {
   background: var(--surface-2);
 }
+
+/* ---- ボーナスの使い道・返す順番・解約の手続き（.hb-bn-*・.hb-cl-*・.hb-od-*・.hb-tags） ---- */
+
+.hb-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 6px;
+}
+
+.hb-od-note {
+  margin-top: 10px;
+}
+
+/* 返す順番：選んだ行には「選択中」の文字つきの印と、太い枠（色だけに頼らない） */
+.hb-od-row {
+  grid-template-columns: 1fr auto;
+  padding-left: 10px;
+  padding-right: 10px;
+  border-radius: 12px;
+}
+
+.hb-od-row[aria-pressed="true"] {
+  background: var(--accent-wash);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.hb-od-row + .hb-od-row {
+  margin-top: 6px;
+  border-top: 0;
+}
+
+/* 提案画面の入口 */
+.hb-bn-entry .btn {
+  margin-top: 4px;
+}
+
+/* シート：先に取り分けるもの */
+.hb-bn-cands {
+  display: grid;
+  gap: 6px;
+}
+
+.hb-bn-cand,
+.hb-bn-carry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.hb-bn-cand input,
+.hb-bn-carry input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  accent-color: var(--accent);
+}
+
+.hb-bn-cand-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.hb-bn-cand-text small,
+.hb-bn-carry small {
+  display: block;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hb-bn-cand strong {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.hb-bn-carry {
+  margin-top: 10px;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
+.hb-bn-carry input {
+  margin-top: 2px;
+}
+
+.hb-bn-free {
+  margin-top: 12px;
+  padding: 10px 12px 0;
+  border: 1px solid var(--grid);
+  border-radius: 12px;
+}
+
+.hb-bn-free-amt {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.hb-bn-free-amt .field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hb-bn-free-amt .icon-btn {
+  margin-top: 26px;
+}
+
+/* 返済に回す額 */
+.hb-bn-avail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+
+.hb-bn-big {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hb-bn-calc {
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.hb-bn-err {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 0;
+  color: var(--critical-ink);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.hb-bn-avail .hb-bn-err {
+  margin: 0;
+}
+
+.hb-bn-err .icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+}
+
+/* 入れ先の行 */
+.hb-bn-rows {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hb-bn-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.hb-bn-row .rank {
+  margin-top: 2px;
+}
+
+.hb-bn-body {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hb-bn-name {
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.hb-bn-name small {
+  display: block;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hb-bn-after {
+  color: var(--ink-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.hb-bn-sum {
+  margin: 12px 0;
+}
+
+.hb-bn-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--grid);
+  font-size: 15px;
+}
+
+.hb-bn-line strong {
+  min-width: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.hb-bn-wrap {
+  flex-wrap: wrap;
+}
+
+.hb-bn-warn {
+  margin-top: 8px;
+}
+
+/* ホームの「ボーナスの返済計画」カード */
+.hb-bn-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hb-bn-plist {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.hb-bn-prow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.hb-bn-pname {
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.hb-bn-pname small {
+  display: block;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hb-bn-pamt {
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.hb-bn-pact {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.hb-bn-pact .btn {
+  min-height: 44px;
+}
+
+.hb-bn-prow.is-done .hb-bn-pamt {
+  color: var(--ink-2);
+}
+
+/* 設定の「ボーナスの記録」 */
+.hb-bn-hist {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hb-bn-hitem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.hb-bn-hhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 15px;
+}
+
+.hb-bn-hsub {
+  margin-top: 4px;
+  color: var(--ink-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* ホームの「解約の手続き」カード */
+.hb-cl-steps {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding-left: 1.5em;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.hb-cl-list {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.hb-cl-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.hb-cl-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.hb-cl-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.hb-cl-btns .btn {
+  min-height: 44px;
+}
+
+.debt.is-done .debt-actions .btn {
+  min-height: 44px;
+}

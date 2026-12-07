@@ -1,6 +1,6 @@
 // 完済ナビ：画面の組み立てと操作
 
-import { simulate, buildPlan, monthlyInterest, isStuck, STRATEGY_LABEL, MAX_MONTHS } from './calc.js';
+import { simulate, buildPlan, pickResult, monthlyInterest, isStuck, STRATEGY_LABEL, MAX_MONTHS } from './calc.js';
 import {
   esc,
   num,
@@ -39,6 +39,7 @@ import { drawBalanceChart } from './chart.js';
 import { icon } from './icons.js';
 import { createBudgetView } from './budget-view.js';
 import { createHabitView } from './habit-view.js';
+import { createBonusView } from './bonus-view.js';
 import { extraGuide, isBudgetEmpty } from './budget.js';
 import { parseISO } from './dates.js';
 import {
@@ -56,7 +57,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const RELOCK_AFTER_MS = 60 * 1000; // アプリから離れて1分でロック
 const TITLES = { home: '完済ナビ', plan: '返し方の提案', forecast: '完済の予測', records: '返済の記録', budget: '家計' };
 
@@ -80,6 +81,9 @@ const debtById = (id) => data.debts.find((d) => d.id === id);
 const debtName = (id) => debtById(id)?.name ?? '（削除した会社）';
 const nowISO = () => new Date().toISOString();
 const plan = () => buildPlan(data.debts, data.plan);
+// 返す順番の設定（設計書「2」の決定3）：提案・予測・一括返済の記録・今月分のまとめ・ボーナスの提案が、みな同じ順番に従う
+const pickedOf = (p) => pickResult(p, data.habit.order);
+const recWord = () => (data.habit.order === 'avalanche' || data.habit.order === 'snowball' ? '設定した順番' : 'おすすめ');
 
 function persist({ touch = true } = {}) {
   if (touch) data.meta.updatedAt = nowISO();
@@ -99,6 +103,9 @@ const budgetView = createBudgetView({ getData: () => data, persist, rerender: ()
 
 // 借り直しの記録・借り直しなし ○日連続・後払いの名前の設定。画面は js/habit-view.js（data-action は h- で始まる）
 const habitView = createHabitView({ getData: () => data, persist, rerender: () => render(), reopenSettings: () => openSettings() });
+
+// ボーナスの使い道・返す順番の設定・解約の手続き。画面は js/bonus-view.js（data-action は h- で始まる）
+const bonusView = createBonusView({ getData: () => data, persist, rerender: () => render(), reopenSettings: () => openSettings(), addRecord, celebrate });
 
 // =====================================================================
 // 画面の描き分け
@@ -237,7 +244,7 @@ function viewHome() {
   const done = data.debts.filter((d) => !(d.balance > 0));
   const p = plan();
   const base = p.base;
-  const rec = p[p.recommended];
+  const rec = pickedOf(p);
 
   let summary;
   if (!active.length) {
@@ -270,7 +277,7 @@ function viewHome() {
   }
 
   const cards = [...active.map((d) => debtCard(d, base)), ...done.map(doneCard)].join('');
-  return `${streak}${banners}${summary}
+  return `${streak}${bonusView.planCardHtml()}${bonusView.closeCardHtml()}${banners}${summary}
     <h2 class="section-title">会社ごと<span class="count">${data.debts.length}社</span></h2>
     ${cards}
     <button type="button" class="btn btn-primary btn-block" data-action="add-debt">${icon('plus')}会社を追加</button>`;
@@ -310,14 +317,16 @@ function debtCard(d, base) {
 }
 
 function doneCard(d) {
+  const closed = Boolean(d.closedAt);
   return `
   <article class="card debt is-done">
     <div class="debt-head">
       <h3 class="debt-name">${esc(d.name)}</h3>
-      <span class="tag good">${icon('check')}完済</span>
+      <span class="hb-tags"><span class="tag good">${icon('check')}完済</span>${closed ? `<span class="tag good">${icon('check')}解約済み</span>` : ''}</span>
     </div>
-    <p class="debt-foot">毎月 ${yen(d.payment)} を返していた会社です。</p>
+    <p class="debt-foot">毎月 ${yen(d.payment)} を返していた会社です。${closed ? `${dateText(d.closedAt)}に解約しました。` : ''}</p>
     <div class="debt-actions">
+      <button type="button" class="btn btn-sm" data-action="${closed ? 'h-close-undo' : 'h-close-open'}" data-id="${esc(d.id)}">${icon('check')}${closed ? '解約を取り消す' : '解約した'}</button>
       <button type="button" class="btn btn-sm btn-ghost" data-action="edit-debt" data-id="${esc(d.id)}">${icon('edit')}編集・削除</button>
     </div>
   </article>`;
@@ -338,9 +347,10 @@ function emptyActive(text) {
 }
 
 function viewPlan() {
-  if (!activeDebts().length) return emptyActive('ホームで会社を登録すると、ここで余剰金の効率のよい返し方を提案します。');
+  const bonus = bonusView.entryHtml(); // ボーナスの使い道の入口（返済中の会社がないときは押せない）
+  if (!activeDebts().length) return bonus + emptyActive('ホームで会社を登録すると、ここで余剰金の効率のよい返し方を提案します。');
   const s = data.plan;
-  return `
+  return `${bonus}
   <section class="card">
     <h2 class="card-title">余剰金を入れる</h2>
     <p class="card-sub">返済とは別に使えるお金を入れると、どの会社に返すと得かを計算します。</p>
@@ -390,8 +400,9 @@ function planGuideHtml() {
 }
 
 function planResultHtml(p) {
-  const rec = p.recommended;
-  const r = p[rec];
+  const r = pickedOf(p);
+  const rec = r.strategy;
+  const chosen = data.habit.order === 'avalanche' || data.habit.order === 'snowball';
   if (p.planSameAsBase) {
     return `
     <section class="card reco">
@@ -403,9 +414,9 @@ function planResultHtml(p) {
   }
   return `
     <section class="card reco">
-      <span class="reco-badge">おすすめ</span>
+      <span class="reco-badge">${recWord()}</span>
       <h2 class="card-title">${STRATEGY_LABEL[rec]}に返す</h2>
-      <p class="card-sub">${p.sameOrder ? '今回は、利率の高い順と残高の少ない順が同じ順番です。' : '2つの返し方のうち、払う利息の合計が少ない方です。'}</p>
+      <p class="card-sub">${p.sameOrder ? '今回は、利率の高い順と残高の少ない順が同じ順番です。' : chosen ? '設定で選んだ順番です。' : '2つの返し方のうち、払う利息の合計が少ない方です。'}</p>
       ${p.lumpSum > 0 ? lumpHtml(p, r) : ''}
       ${orderHtml(p, r)}
       ${nextPaymentHtml(r)}
@@ -506,10 +517,16 @@ function compareNote(p) {
   const av = p.avalanche;
   const sb = p.snowball;
   if (!av.finished || !sb.finished) return '';
-  const otherKey = p.recommended === 'avalanche' ? 'snowball' : 'avalanche';
-  const diff = p[otherKey].totalInterest - p[p.recommended].totalInterest;
-  let s = diff > 0 ? `${STRATEGY_LABEL[otherKey]}にすると、利息が ${yen(diff)} 多くなります。` : `${STRATEGY_LABEL[otherKey]}でも、利息は変わりません。`;
-  if (p.recommended === 'avalanche' && sb.firstPayoffMonth !== null && av.firstPayoffMonth !== null && sb.firstPayoffMonth < av.firstPayoffMonth) {
+  const rec = pickedOf(p).strategy;
+  const otherKey = rec === 'avalanche' ? 'snowball' : 'avalanche';
+  const diff = p[otherKey].totalInterest - p[rec].totalInterest;
+  let s =
+    diff > 0
+      ? `${STRATEGY_LABEL[otherKey]}にすると、利息が ${yen(diff)} 多くなります。`
+      : diff < 0
+        ? `${STRATEGY_LABEL[otherKey]}にすると、利息が ${yen(-diff)} 少なくなります。`
+        : `${STRATEGY_LABEL[otherKey]}でも、利息は変わりません。`;
+  if (rec === 'avalanche' && sb.firstPayoffMonth !== null && av.firstPayoffMonth !== null && sb.firstPayoffMonth < av.firstPayoffMonth) {
     const when = sb.firstPayoffMonth === 0 ? '一括の余剰金ですぐ完済' : `${duration(sb.firstPayoffMonth)}後`;
     s += `そのかわり、1社目の完済が ${duration(av.firstPayoffMonth - sb.firstPayoffMonth)} 早くなります（${when}）。`;
   }
@@ -520,10 +537,10 @@ function compareHtml(p) {
   const rows = ['avalanche', 'snowball', 'base']
     .map((key) => {
       const r = p[key];
-      const isRec = key === p.recommended;
+      const isRec = key === pickedOf(p).strategy;
       return `
       <tr class="${isRec ? 'is-rec' : ''}">
-        <th scope="row">${STRATEGY_LABEL[key]}${isRec ? '<span class="tag accent">おすすめ</span>' : ''}</th>
+        <th scope="row">${STRATEGY_LABEL[key]}${isRec ? `<span class="tag accent">${recWord()}</span>` : ''}</th>
         <td>${r.finished ? duration(r.months) : '完済不可'}</td>
         <td>${r.finished ? yen(r.totalInterest) : '—'}</td>
       </tr>`;
@@ -558,14 +575,14 @@ function explainHtml() {
 // ---------------------------------------------------------------------
 
 function forecastSeries(p) {
-  const rec = p.recommended;
+  const rec = pickedOf(p).strategy;
   const other = rec === 'avalanche' ? 'snowball' : 'avalanche';
   const values = (r) => r.timeline.map((t) => t.total);
   const series = [];
   if (p.planSameAsBase) {
     series.push({ key: 'base', label: '今のまま', values: values(p.base), result: p.base });
   } else {
-    series.push({ key: rec, label: `${STRATEGY_LABEL[rec]}（おすすめ）`, values: values(p[rec]), result: p[rec] });
+    series.push({ key: rec, label: `${STRATEGY_LABEL[rec]}（${recWord()}）`, values: values(p[rec]), result: p[rec] });
     if (!p.strategiesSame) series.push({ key: other, label: STRATEGY_LABEL[other], values: values(p[other]), result: p[other] });
     series.push({ key: 'base', label: '今のまま', values: values(p.base), result: p.base });
   }
@@ -608,7 +625,7 @@ function viewForecast() {
   if (!activeDebts().length) return emptyActive('ホームで会社を登録すると、ここで完済までの予測を表示します。');
   const p = plan();
   const cfg = forecastSeries(p);
-  if (!ui.scenario || (p.planSameAsBase && ui.scenario !== 'base')) ui.scenario = p.planSameAsBase ? 'base' : p.recommended;
+  if (!ui.scenario || (p.planSameAsBase && ui.scenario !== 'base')) ui.scenario = p.planSameAsBase ? 'base' : pickedOf(p).strategy;
   const s = data.plan;
   const single = cfg.series.length === 1;
   const sub = single
@@ -622,7 +639,7 @@ function viewForecast() {
   const buttons = scenarios
     .map(
       (key) =>
-        `<button type="button" data-action="scenario" data-key="${key}" aria-pressed="${key === ui.scenario}">${STRATEGY_LABEL[key]}${key === p.recommended && !p.planSameAsBase ? '<small>おすすめ</small>' : ''}</button>`,
+        `<button type="button" data-action="scenario" data-key="${key}" aria-pressed="${key === ui.scenario}">${STRATEGY_LABEL[key]}${key === pickedOf(p).strategy && !p.planSameAsBase ? `<small>${recWord()}</small>` : ''}</button>`,
     )
     .join('');
 
@@ -1039,7 +1056,7 @@ function openBulkForm() {
   const debts = activeDebts();
   if (!debts.length) return;
   const p = buildPlan(data.debts, { ...data.plan, lumpSum: 0 });
-  const pays = p[p.recommended].timeline[1]?.payments ?? {};
+  const pays = pickedOf(p).timeline[1]?.payments ?? {};
   const rows = debts
     .map(
       (d) => `
@@ -1122,7 +1139,7 @@ async function deleteRecord(id) {
 
 async function recordLump() {
   const p = plan();
-  const r = p[p.recommended];
+  const r = pickedOf(p);
   if (!r.lumpAllocation.length) return;
   const list = r.lumpAllocation.map((a) => `<li><span>${esc(debtName(a.id))}</span><strong>${yen(a.amount)}</strong></li>`).join('');
   const ok = await confirmDialog({
@@ -1148,7 +1165,7 @@ async function celebrate(ids) {
   if (!stillActive) {
     await alertDialog({
       title: 'すべての会社を完済しました！',
-      message: `おつかれさまでした。記録はこのまま残ります。${withBudget ? '\n家計の「自由に使える額」は、返済と返済への上乗せがなくなったぶん、増えます。' : ''}`,
+      message: `おつかれさまでした。記録はこのまま残ります。${withBudget ? '\n家計の「自由に使える額」は、返済と返済への上乗せがなくなったぶん、増えます。' : ''}\n解約がまだなら、ホームの「解約の手続き」から進められます。`,
       okLabel: 'やった！',
     });
     return;
@@ -1167,6 +1184,7 @@ async function celebrate(ids) {
         `・自由に使う（足さない）：返済には回さず、自由に使えるお金にします。${withBudget ? `家計の「自由に使える額」が、${yen(d.payment)} 増えます。` : ''}`,
         '',
         '（あとから提案の画面で変えられます）',
+        '解約がまだなら、ホームの「解約の手続き」から進められます。',
       ].join('\n'),
       okLabel: '余剰金に足す',
       cancelLabel: '自由に使う',
@@ -1236,12 +1254,15 @@ async function openSettings() {
           : ''
       }
       ${habitView.settingsHtml()}
+      ${bonusView.settingsHtml()}
       <section class="set-sec">
         <h3 class="set-title">${icon('info')}計算について</h3>
         <ul class="set-list">
           <li>利息は「残高 × 年利 ÷ 12」で毎月かかるとして計算します（1円未満は切り捨て）。実際の会社は日割りで計算するため、少しずれることがあります。</li>
           <li>毎月の返済額は一定として計算します。</li>
           <li>提案では、毎月の返済の総額を変えずに、完済した会社の分を次の会社に回します。</li>
+          <li><strong>返す順番</strong>：設定で「おすすめ（利息が少ない方）・利率の高い順・残高の少ない順」を選べます。提案の画面・予測・一括返済の記録・今月分のまとめ・ボーナスの使い道・もしもが、その順番に従います。「今のまま」は、順番とは関係なく、余剰金なしで計算します。</li>
+          <li><strong>ボーナスの使い道</strong>：返済に回す額 ＝ ボーナスの額 − 先に取り分けるもの。返済中の会社に、返す順番の上から、残高までいっぱいに入れます。完済の見込み・利息の変化は、今の返し方と比べた目安です。アプリの残高は月ごとの目安なので、完済する会社は、会社の画面で完済の額を確かめてください。</li>
           <li>50年を超える計算は打ち切ります。</li>
         </ul>
       </section>
@@ -1614,7 +1635,7 @@ async function onClick(e) {
   const btn = t.closest('[data-action]');
   if (!btn) return;
   if (btn.dataset.action.startsWith('b-') && budgetView.onAction(btn)) return; // 家計の操作
-  if (btn.dataset.action.startsWith('h-') && habitView.onAction(btn)) return; // 借り直しの操作
+  if (btn.dataset.action.startsWith('h-') && (habitView.onAction(btn) || bonusView.onAction(btn))) return; // 借り直し・ボーナス・解約の操作
   const id = btn.dataset.id;
   switch (btn.dataset.action) {
     case 'add-debt':
@@ -1709,7 +1730,7 @@ function onSubmit(e) {
   if (form.id === 'debt-form') submitDebtForm(form);
   else if (form.id === 'record-form') submitRecordForm(form);
   else if (form.id === 'bulk-form') submitBulkForm(form);
-  else if (habitView.onSubmit(form)) return;
+  else if (habitView.onSubmit(form) || bonusView.onSubmit(form)) return;
   else budgetView.onSubmit(form);
 }
 
@@ -1735,14 +1756,14 @@ function onInput(e) {
     if (t.id === 'r-amount') t.form.dataset.amountDirty = '1';
     if (t.id === 'r-interest') t.form.dataset.interestDirty = '1';
     updateRecordPreview();
-  } else if (habitView.onInput(t)) return;
+  } else if (habitView.onInput(t) || bonusView.onInput(t)) return;
   else budgetView.onInput(t);
 }
 
 function onChange(e) {
   const t = e.target;
   if (ui.locked) return;
-  if (habitView.onChange(t)) return;
+  if (habitView.onChange(t) || bonusView.onChange(t)) return;
   if (ui.tab === 'budget' && budgetView.onChange(t)) return;
   if (t.id === 'record-filter') {
     ui.recordFilter = t.value;

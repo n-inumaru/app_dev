@@ -13,7 +13,7 @@
 
 import { addDays, addMonths, daysInMonth, diffDays, parseISO, toISO, weekday } from './dates.js';
 import { isDayOff, isHoliday } from './holidays.js';
-import { buildPlan } from './calc.js';
+import { buildPlan, pickResult } from './calc.js';
 
 export const FIXED_CATEGORIES = [
   { key: 'housing', label: '住居' },
@@ -598,7 +598,7 @@ function extraPlanChange(data, mod) {
   const lumpSum = toYen(data.plan?.lumpSum);
   const pick = (monthlyExtra) => {
     const r = buildPlan(data.debts, { lumpSum, monthlyExtra });
-    const s = r[r.recommended];
+    const s = pickResult(r, data.habit?.order); // 返す順番の設定に従う（初期は今までどおり「おすすめ」）
     return { monthlyExtra, finished: s.finished, months: s.months, totalInterest: s.totalInterest };
   };
   const b = pick(beforeExtra);
