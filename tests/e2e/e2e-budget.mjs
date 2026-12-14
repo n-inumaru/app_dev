@@ -378,6 +378,113 @@ await page.click('#b-income-form button[type="submit"]');
 await sheetClosed();
 ok((await text('#b-totals')).replace(/\s+/g, ' ').includes('収入 680,000円'), 'オンに戻すと 680,000円');
 
+step('固定費も「計算に含める」をオフにして保存できる（1.7.1 で直した不具合）');
+{
+  const totalsText = async () => (await text('#b-totals')).replace(/\s+/g, ' ');
+  const problemsBefore = problems.length;
+  ok((await totalsText()).includes('自由に使える額 436,600円'), 'はじめは 436,600円');
+
+  // 一時的な項目を足す（最後に消す）。回数を決める・月割り・まとめて（この期間は払わない月）
+  const addTemp = async ({ kind, name, amount, by, count, mode, every, month }) => {
+    await page.click('[data-action="b-fixed-add"]');
+    await sheetOpen();
+    await page.click(`[data-seg="kind"] [data-v="${kind}"]`);
+    await page.fill('#bx-name', name);
+    await page.fill('#bx-amount', amount);
+    if (by) await page.click(`[data-seg="by"] [data-v="${by}"]`);
+    if (count) await page.fill('#bx-count', count);
+    if (mode) await page.click(`[data-seg="mode"] [data-v="${mode}"]`);
+    if (every) await page.selectOption('#bx-every', every);
+    if (month) await page.selectOption('#bx-month', month);
+    await page.click('#b-fixed-form button[type="submit"]');
+    await sheetClosed();
+  };
+  await addTemp({ kind: 'uses', name: '一時回数', amount: '500', by: 'count', count: '10' });
+  await addTemp({ kind: 'periodic', name: '一時月割り', amount: '12000', mode: 'spread', every: '12' });
+  await addTemp({ kind: 'periodic', name: '一時6月払い', amount: '30000', every: '12', month: '6' });
+  ok((await totalsText()).includes('自由に使える額 430,600円'), '一時の項目を足して 430,600円（回数 −5,000・月割り −1,000・6月払いは今期なし）');
+
+  // 開く → オフにする → プレビューを読む → 保存。保存できる（シートが閉じる）ことが本体
+  const switchOff = async (name) => {
+    await page.click(`[data-action="b-fixed-edit"]:has-text("${name}")`);
+    await sheetOpen();
+    await page.click('label.switch-row:has(#bx-enabled)');
+    ok((await page.locator('#bx-enabled').isChecked()) === false, `${name}：スイッチがオフになった`);
+    const preview = (await text('#bx-preview')).replace(/\s+/g, ' ');
+    await page.click('#b-fixed-form button[type="submit"]');
+    await sheetClosed();
+    ok((await text('#toast')).includes('保存しました'), `${name}：オフのまま「保存しました」が出てシートが閉じる`);
+    const r = await page.locator('[data-action="b-fixed-edit"]', { hasText: name }).innerText();
+    ok(r.includes('計算に含めない'), `${name}：一覧に「計算に含めない」と出る`);
+    return preview;
+  };
+  const switchOn = async (name) => {
+    await page.click(`[data-action="b-fixed-edit"]:has-text("${name}")`);
+    await sheetOpen();
+    await page.click('label.switch-row:has(#bx-enabled)');
+    await page.click('#b-fixed-form button[type="submit"]');
+    await sheetClosed();
+    const r = await page.locator('[data-action="b-fixed-edit"]', { hasText: name }).innerText();
+    ok(!r.includes('計算に含めない'), `${name}：オンに戻した`);
+  };
+  const NOTE = '計算に含めない設定なので、どの合計にも入りません';
+
+  // 1・2：単価×回数（回数を決める）
+  let pv = await switchOff('一時回数');
+  ok(pv.includes('10回') && pv.includes('5,000円') && pv.includes(NOTE), '回数を決める：オフでもプレビューに 10回・5,000円 と注意の文が出る');
+  ok((await totalsText()).includes('自由に使える額 435,600円'), '回数を決める：オフで 5,000円ぶん増える（435,600円）');
+  await shot('fixed-off-saved');
+  await switchOn('一時回数');
+  ok((await totalsText()).includes('自由に使える額 430,600円'), '回数を決める：オンに戻すと 430,600円');
+
+  // 3・4：ほかの種類でも、オフで保存できて、プレビューが出る
+  pv = await switchOff('テスト昼食');
+  ok(pv.includes(`${expectCount}回`) && pv.includes('15,400円') && pv.includes(NOTE), '曜日で数える：プレビューに 22回・15,400円 と注意の文');
+  pv = await switchOff('一時月割り');
+  ok(pv.includes('毎期') && pv.includes('1,000円') && pv.includes(NOTE), '月割り：プレビューに 毎期1,000円 と注意の文');
+  pv = await switchOff('テスト保険');
+  ok(pv.includes('60,000円') && pv.includes(NOTE), 'まとめて（払う月が今期）：プレビューに 60,000円 と注意の文');
+  pv = await switchOff('一時6月払い');
+  ok(pv.includes('払いません') && pv.includes(NOTE), 'まとめて（今期は払わない）：「払いません」と注意の文');
+  pv = await switchOff('テスト家賃');
+  ok(pv === '', '毎月：プレビューの文はなし');
+  ok((await totalsText()).includes('自由に使える額 577,000円'), '家賃・保険・昼食・月割りをオフにすると、577,000円（430,600 ＋ 70,000 ＋ 60,000 ＋ 15,400 ＋ 1,000）');
+  await shot('fixed-off-all');
+
+  // 全部オンに戻す
+  for (const name of ['テスト昼食', '一時月割り', 'テスト保険', '一時6月払い', 'テスト家賃']) await switchOn(name);
+  ok((await totalsText()).includes('自由に使える額 430,600円'), '全部オンに戻すと 430,600円');
+
+  // 5：「この期間だけ変える」の値が入っている項目をオフにしても保存できる。値は消えず、オンに戻すと効く
+  await page.click('[data-action="b-fixed-edit"]:has-text("テスト家賃")');
+  await sheetOpen();
+  await page.fill('#bx-ov', '80000');
+  await page.click('#b-fixed-form button[type="submit"]');
+  await sheetClosed();
+  await switchOff('テスト家賃');
+  ok(Object.values((await stored()).budget.overrides['2026-11-25'].fixed).includes(80000), 'オフにしても、上書きの値（80,000円）は残る');
+  await switchOn('テスト家賃');
+  row = await page.locator('[data-action="b-fixed-edit"]', { hasText: 'テスト家賃' }).innerText();
+  ok(row.includes('80,000円') && row.includes('この期間だけ変更'), 'オンに戻すと、上書きの 80,000円 が効く');
+  await page.click('[data-action="b-fixed-edit"]:has-text("テスト家賃")');
+  await sheetOpen();
+  await page.click('[data-action="b-ov-clear"]');
+  await page.click('#b-fixed-form button[type="submit"]');
+  await sheetClosed();
+
+  // 一時の項目を消して、元に戻す
+  for (const name of ['一時回数', '一時月割り', '一時6月払い']) {
+    await page.click(`[data-action="b-fixed-edit"]:has-text("${name}")`);
+    await sheetOpen();
+    await page.click('[data-action="b-fixed-delete"]');
+    await answer(true);
+    await sheetClosed();
+  }
+  ok((await totalsText()).includes('自由に使える額 436,600円'), '一時の項目を消して 436,600円 に戻る');
+  ok((await page.locator('[data-action="b-fixed-edit"]').count()) === 3, '固定費は元の3件');
+  ok(problems.length === problemsBefore, `コンソールにエラー・警告が出ていない（${problems.slice(problemsBefore).join(' / ')}）`);
+}
+
 step('ユーザーの文字は、HTMLとして解釈されない');
 const evil = '<b>太</b><img src=x>"&テ';
 await addIncome({ name: evil, amount: '1000' });
@@ -553,6 +660,11 @@ async function review(label, opts, width) {
   await p.waitForFunction(() => document.getElementById('sheet').open);
   ok(await noOverflow(p), `${label}：入力のシートも横にはみ出さない`);
   await shot(`${label}-fixed-sheet`, p, false);
+  // 「計算に含める」をオフにした直後のプレビュー（注意の文）も、はみ出さない
+  await p.click('label.switch-row:has(#bx-enabled)');
+  ok((await p.locator('#bx-preview').innerText()).includes('計算に含めない設定なので'), `${label}：オフにすると、プレビューに注意の文が出る`);
+  ok(await noOverflow(p), `${label}：オフのプレビューも横にはみ出さない`);
+  await shot(`${label}-fixed-sheet-off`, p, false);
   await p.click('[data-action="close-sheet"]');
   await p.waitForFunction(() => !document.getElementById('sheet').open);
   await p.click('.subtabs [data-key="history"]');

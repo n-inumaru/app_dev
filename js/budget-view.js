@@ -631,7 +631,14 @@ export function createBudgetView({ getData, persist, rerender, streakHtml = () =
     applyVisibility(form);
     const { errors } = spec.read(form);
     if (form.dataset.submitted) for (const id of spec.ids) setError(id, errors[id]);
-    spec.preview?.(form, errors);
+    // プレビューは見せるだけのもの。失敗しても保存は止めない
+    try {
+      spec.preview?.(form, errors);
+    } catch (e) {
+      console.error('プレビューの表示に失敗しました', e);
+      const box = form.querySelector('.preview');
+      if (box) box.innerHTML = '';
+    }
   }
 
   const submitLabel = (it) => (it ? '保存する' : '追加する');
@@ -953,16 +960,22 @@ export function createBudgetView({ getData, persist, rerender, streakHtml = () =
     const { item } = readFixedForm(form).values;
     const data = getData();
     const period = periodByKey(form.dataset.period);
-    const tmp = { ...data, budget: { ...data.budget, fixed: [item], overrides: {} } };
+    // 「計算に含める」がオフでも、回数や金額の見込みは見せたいので、プレビューの計算はオンとして行う
+    const tmp = { ...data, budget: { ...data.budget, fixed: [{ ...item, enabled: true }], overrides: {} } };
     const line = fixedLines(tmp, period).find((l) => l.id === 'draft');
     const range = `${md(period.start)}〜${md(period.end)}`;
     let text = '';
+    if (!line && !(item.kind === 'periodic' && item.mode !== 'spread')) {
+      box.innerHTML = '';
+      return;
+    }
     if (item.kind === 'uses') {
       text = `${range} の回数：<strong>${line.count}回</strong> → <strong>${yen(line.amount)}</strong>`;
     } else if (item.kind === 'periodic') {
       if (item.mode === 'spread') text = `毎期 <strong>${yen(line.amount)}</strong> ずつ積み立てます（${yen(item.amount)} ÷ ${item.every}）。`;
       else text = `払う月：${monthsText(dueMonths(item))}。${line ? `${range} に <strong>${yen(line.amount)}</strong> 払います。` : `${range} は払いません。`}`;
     }
+    if (text && item.enabled === false) text += ' 計算に含めない設定なので、どの合計にも入りません。';
     box.innerHTML = text;
   }
 
