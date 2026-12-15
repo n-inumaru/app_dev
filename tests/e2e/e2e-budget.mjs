@@ -225,7 +225,7 @@ ok((await text('.view')).includes('住居') && (await text('.view')).includes('�
 const lunchRow = await page.locator('[data-action="b-fixed-edit"]', { hasText: 'テスト昼食' }).innerText();
 ok(lunchRow.includes('15,400円') && lunchRow.includes('700円 × 22回'), '昼食：700円 × 22回 = 15,400円');
 
-step('借入の返済は固定費に自動で入る（プランのホームで会社を登録）');
+step('借入の返済は、名前を伏せた「その他の固定費」として固定費に入る（プランのホームで会社を登録）');
 await tab(page, 'home');
 await page.click('.view [data-action="add-debt"]');
 await page.fill('#d-name', 'テストA社');
@@ -236,10 +236,19 @@ await page.click('#debt-form button[type="submit"]');
 await sheetClosed();
 await tab(page, 'budget');
 ok((await currentTab(page)) === 'items', '家計に戻ると、さっきのタブ（収支）が開く');
-ok((await text('.view')).includes('借入の返済（自動）') && (await text('.view')).includes('10,000円'), '固定費に「借入の返済（自動）10,000円」が入る');
-ok((await page.locator('.brow[data-goto="home"]').count()) === 1, '返済の行は、タップするとホームへ');
+{
+  const other = (await text('#b-fixed-other')).replace(/\s+/g, ' ');
+  ok(other.includes('その他の固定費') && other.includes('自動で計算されます') && other.includes('10,000円'), `固定費に「その他の固定費 10,000円」（サブの文「自動で計算されます」）：${other}`);
+  const v = await text('.view');
+  ok(!v.includes('借入') && !v.includes('返済') && !v.includes('社）'), '収支に「借入」「返済」の語も、社数も出ない');
+  const tag = await page.locator('#b-fixed-other').evaluate((e) => ({ tag: e.tagName, action: e.dataset.action || '', goto: e.dataset.goto || '', inner: e.querySelectorAll('button, a, [data-action], [data-goto]').length }));
+  ok(tag.tag === 'DIV' && !tag.action && !tag.goto && tag.inner === 0, 'その他の固定費の行は、タップできない（ボタンでなく、行き先もない）');
+  const last = await page.locator('.card', { hasText: '家賃・通信費・保険など' }).locator('.brow').last().getAttribute('id');
+  ok(last === 'b-fixed-other', '固定費の一覧の最後に置く');
+  ok((await page.locator('#bz-extra').count()) === 0 && !v.includes('上乗せ'), '収支に「返済への上乗せ」のカードはない');
+}
 
-step('貯金の取り分（収入の10%）と、返済への上乗せ');
+step('貯金の取り分（収入の10%）と、上乗せ（プランの提案で変える）');
 await page.click('[data-action="b-savings-edit"]');
 await sheetOpen();
 await page.click('[data-seg="smode"] [data-v="percent"]');
@@ -253,45 +262,61 @@ ok((await text('#bs-value-err')) === '', '直すと、エラーが消える');
 await page.click('#b-savings-form button[type="submit"]');
 await sheetClosed();
 ok((await text('[data-action="b-savings-edit"]')).includes('収入の 10%') && (await text('[data-action="b-savings-edit"]')).includes('68,000円'), '貯金の取り分：収入の 10% → 68,000円');
-await page.fill('#bz-extra', '2万');
+await tab(page, 'plan');
+await page.fill('#plan-extra', '2万');
 await page.waitForTimeout(100);
-ok((await stored()).plan.monthlyExtra === 20000, '上乗せ2万円が、提案の「毎月の余剰金」と同じ値として保存される');
+ok((await stored()).plan.monthlyExtra === 20000, '提案の「毎月の余剰金」を 2万円 にする');
+await tab(page, 'budget');
+ok((await currentTab(page)) === 'items', '収支に戻る');
+ok((await text('#b-fixed-other')).includes('30,000円'), 'その他の固定費 ＝ 借入の返済 10,000 ＋ 上乗せ 20,000 ＝ 30,000円');
 const totals = (await text('#b-totals')).replace(/\s+/g, ' ');
 console.log('   合計:', totals);
-ok(totals.includes('収入 680,000円') && totals.includes('固定費 155,400円') && totals.includes('貯金の取り分 68,000円') && totals.includes('返済への上乗せ 20,000円'), '合計：収入680,000 − 固定費155,400 − 貯金68,000 − 上乗せ20,000');
-ok(totals.includes('自由に使える額 436,600円'), '＝ 自由に使える額 436,600円');
+ok(totals.includes('収入 680,000円') && totals.includes('固定費 175,400円') && totals.includes('貯金の取り分 68,000円') && !totals.includes('上乗せ'), '合計：収入680,000 − 固定費175,400（上乗せ20,000を含む） − 貯金68,000。「上乗せ」の行はない');
+ok(totals.includes('自由に使える額 436,600円'), '＝ 自由に使える額 436,600円（今までと1円も変わらない）');
 await shot('items');
-await tab(page, 'plan');
-ok((await page.inputValue('#plan-extra')) === '20,000', '提案の画面にも 20,000 が入っている');
-await tab(page, 'budget');
 
 step('今月：自由に使える額と、収入の使い道の積み上げ棒');
 await subTab('month');
 ok((await heroText()) === '436,600円', '自由に使える額（大きく）：436,600円');
+ok((await text('.summary-foot')).includes('固定費・貯金の取り分を引いた額') && !(await text('.summary-foot')).includes('上乗せ'), '要約の文に「上乗せ」は出ない');
 ok((await page.locator('.hero-value').evaluate((el) => parseFloat(getComputedStyle(el).fontSize))) >= 34, '数字は大きい（34px以上）');
 const blocks = await page.locator('.sbar-block').evaluateAll((els) => els.map((e) => e.className.replace('sbar-block', '').trim()));
-ok(blocks.join(',') === 'sb-save,sb-fixed,sb-extra,sb-free', `棒の並び：貯金 → 固定費 → 返済への上乗せ → 自由（${blocks.join(',')}）`);
+ok(blocks.join(',') === 'sb-save,sb-fixed,sb-free', `棒の並び：貯金 → 固定費 → 自由（${blocks.join(',')}）`);
 const widths = await page.locator('.sbar-block').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
 const wsum = widths.reduce((s, v) => s + v, 0);
-ok(Math.abs(widths[3] / wsum - 436600 / 680000) < 0.01, `棒の幅は金額に比例する（自由 ${(widths[3] / wsum * 100).toFixed(1)}% ≒ 64.2%）`);
+ok(Math.abs(widths[2] / wsum - 436600 / 680000) < 0.01, `棒の幅は金額に比例する（自由 ${(widths[2] / wsum * 100).toFixed(1)}% ≒ 64.2%）`);
+ok(Math.abs(widths[1] / wsum - 175400 / 680000) < 0.01, '固定費（上乗せを含む）は 25.8%');
 ok(Math.abs(widths[0] / wsum - 68000 / 680000) < 0.01, '貯金は10%');
 ok(await page.locator('.sb-free .sbar-label').isVisible() && (await text('.sb-free .sbar-label')) === '64%', '幅が足りる部分には、割合（64%）を出す');
-ok(await page.locator('.sb-extra .sbar-label').isHidden(), '幅が足りない部分（上乗せ）は、割合を出さず、切れた文字も出さない');
+{
+  // 割合のラベルは、出すなら棒の中に収まる（切れた文字は出さない）
+  const cut = await page.locator('.sbar-block').evaluateAll((els) => els.filter((b) => { const l = b.querySelector('.sbar-label'); return l && !l.hidden && l.offsetWidth + 16 > b.clientWidth; }).length);
+  ok(cut === 0, '割合のラベルが、棒からはみ出さない');
+}
 const legend = (await page.locator('.legend-parts li').allInnerTexts()).map((s) => s.replace(/\s+/g, ' '));
-ok(legend.length === 4 && legend[0].includes('貯金の取り分') && legend[3].includes('436,600円'), `凡例が4つ（名前と金額）：${legend.join(' / ')}`);
-ok((await text('.view')).includes('固定費には、借入の返済 10,000円（1社）が入っています'), '固定費に返済が入っていることを知らせる');
+ok(legend.length === 3 && legend[0].includes('貯金の取り分') && legend[1].includes('固定費') && legend[1].includes('175,400円') && legend[2].includes('436,600円'), `凡例が3つ（棒と同じ並び・名前と金額）：${legend.join(' / ')}`);
+{
+  // 凡例の色と棒の色が合っている
+  const bar = await page.locator('.sbar-block').evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
+  const sw = await page.locator('.legend-parts .lsw').evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
+  ok(bar.join('|') === sw.join('|'), '凡例の色が、棒の色と同じ並び');
+}
+ok(!(await text('.view')).includes('借入の返済') && !(await text('.view')).includes('後払い'), '「固定費には、借入の返済…」のヒントは出ない');
 await page.click('.sb-free');
 ok((await text('#bar-readout')).includes('自由に使える額') && (await text('#bar-readout')).includes('436,600円') && (await text('#bar-readout')).includes('64%'), '棒をタップすると、名前・額・割合が出る');
 await page.click('.table-view summary');
 const tableText = (await text('.table-view table')).replace(/\s+/g, ' ');
-ok(tableText.includes('固定費 155,400円 23%') && tableText.includes('自由に使える額 436,600円 64%') && tableText.includes('返済への上乗せ 20,000円 3%'), '表で見る：割合の合計が100%（10・23・3・64）');
-// 色（CSS変数）：検証したとおりの値が当たっている
+ok(tableText.includes('固定費 175,400円 26%') && tableText.includes('自由に使える額 436,600円 64%') && tableText.includes('貯金の取り分 68,000円 10%') && !tableText.includes('上乗せ'), '表で見る：割合の合計が100%（10・26・64）。上乗せの行はない');
+// 色（CSS変数）：検証したとおりの値が当たっている（上乗せの黄色を抜いただけ）
 const colors = await page.locator('.sbar-block').evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
-ok(colors.join('|') === 'rgb(235, 104, 52)|rgb(27, 175, 122)|rgb(237, 161, 0)|rgb(42, 120, 214)', `ライトの色：オレンジ・水色・黄色・青（検証済みの値）`);
+ok(colors.join('|') === 'rgb(235, 104, 52)|rgb(27, 175, 122)|rgb(42, 120, 214)', `ライトの色：オレンジ・水色・青（検証済みの値）`);
 await shot('month-positive');
 await page.click('.breakdown summary');
 const bl = (await text('.breakdown')).replace(/\s+/g, ' ');
 ok(bl.includes('テストボーナス') && bl.includes('12月10日') && bl.includes('テスト保険（年払い）') && bl.includes('12月1日'), '内訳：ボーナス（12月10日）と年払い（12月1日）が、まとめて入る・払うものとして見える');
+ok(bl.includes('その他の固定費') && bl.includes('30,000円') && !bl.includes('借入') && !bl.includes('社'), '内訳：「その他の固定費 30,000円」の1行（社数・件数なし）');
+ok((await page.locator('.breakdown [data-goto], .breakdown button').count()) === 0, '内訳の行は、タップできない');
+ok(bl.includes('固定費 175,400円'), '内訳の固定費の合計も 175,400円');
 await shot('month-breakdown');
 
 step('期間を前後に移動');
@@ -637,11 +662,15 @@ await page.waitForSelector('#app:not([hidden])');
 ok((await currentTab(page)) === 'month' && (await page.locator('.vault-lock').count()) === 0, 'ロックを設定していても、起動するとロックなしで「今月」が開く');
 ok((await heroText()) === '436,600円', '家計の数字も出る');
 await tab(page, 'items');
-await page.fill('#bz-extra', '3万'); // 家計の入力は、プランがロック中でも受け付ける
-await page.waitForTimeout(100);
-ok((await stored()).plan.monthlyExtra === 30000, '家計の入力は、プランがロック中でも保存できる');
-await page.fill('#bz-extra', '2万');
-await page.waitForTimeout(100);
+// 家計の入力は、プランがロック中でも受け付ける（貯金の取り分を 11% にして、10% に戻す）
+for (const v of ['11', '10']) {
+  await page.click('[data-action="b-savings-edit"]');
+  await sheetOpen();
+  await page.fill('#bs-value', v);
+  await page.click('#b-savings-form button[type="submit"]');
+  await sheetClosed();
+  ok((await stored()).budget.settings.savings.value === Number(v), `家計の入力は、プランがロック中でも保存できる（貯金の取り分 ${v}%）`);
+}
 await tab(page, 'vault');
 await page.waitForSelector('.vault-lock');
 ok((await page.locator('[data-vtab]').count()) === 0, 'プランはロックの欄になる');
@@ -723,7 +752,7 @@ await review('w360-dark', { colorScheme: 'dark' }, 360);
   await tab(p, 'budget');
   await p.waitForSelector('.sbar');
   const dc = await p.locator('.sbar-block').evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
-  ok(dc.join('|') === 'rgb(217, 89, 38)|rgb(25, 158, 112)|rgb(201, 133, 0)|rgb(57, 135, 229)', 'ダークの色：オレンジ・水色・黄色・青（検証済みの値）');
+  ok(dc.join('|') === 'rgb(217, 89, 38)|rgb(25, 158, 112)|rgb(57, 135, 229)', 'ダークの色：オレンジ・水色・青（検証済みの値。上乗せの黄色を抜いただけ）');
   await c.close();
 }
 

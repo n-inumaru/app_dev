@@ -9,14 +9,15 @@ import { isValidISO, parseISO } from './dates.js';
 import {
   EVERY_CHOICES,
   FIXED_CATEGORIES,
+  OTHER_FIXED_ID,
   WEEKDAYS_DEFAULT,
-  activeDebts,
   dueMonths,
   fixedLines,
   isBudgetEmpty,
   pendingSnapshots,
   periodAmounts,
   periodOf,
+  publicAmounts,
   savingsOf,
   shiftPeriod,
   syncSnapshotSpent,
@@ -36,14 +37,12 @@ const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
 
 /**
  * 積み上げ棒の部分。並びと色は dataviz スキルの validate_palette.js で検証して決めた（設計書 11 の「棒の色」）。
- * 並び：貯金 → 固定費 → 返済への上乗せ → 自由に使える額。
- * 「返済への上乗せ」があるときは借入の返済が固定費に必ず入るので、オレンジ（貯金）と黄色（上乗せ）は
- * 間に固定費（水色）をはさんで、隣り合わない。全組み合わせの検証に通らない唯一の組（オレンジ×黄色）が、棒の上で触れない。
+ * 並び：貯金 → 固定費 → 自由に使える額。2.0.0 で、検証済みの4つの部分から1つ（黄色）を抜いた
+ * （その分は固定費に含める。docs/finance-design.md の「5」）。部分を減らしただけなので、色の再検証はいらない。
  */
 const PARTS = [
   { key: 'savings', label: '貯金の取り分', cls: 'sb-save' },
   { key: 'fixed', label: '固定費', cls: 'sb-fixed' },
-  { key: 'extra', label: '返済への上乗せ', cls: 'sb-extra' },
   { key: 'free', label: '自由に使える額', cls: 'sb-free' },
 ];
 
@@ -132,7 +131,7 @@ function applyVisibility(form) {
  * @param {object} deps
  * @param {(sub: string) => void} deps.goTab  下のタブを切り替える（app.js の switchTab）。画面の中の「収支を入れる」などで使う
  */
-export function createBudgetView({ getData, persist, rerender, goTab, streakHtml = () => '' }) {
+export function createBudgetView({ getData, persist, rerender, goTab }) {
   const settings = () => getData().budget.settings;
   const currentPeriod = () => {
     const s = settings();
@@ -199,6 +198,12 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
   // 画面
   // =====================================================================
 
+  /**
+   * 家計の画面に出す金額。借金にかかわる分は、名前を伏せた1行「その他の固定費」にまとめて固定費に含める
+   * （自由に使える額は変わらない）。家計の画面は periodAmounts を直接使わず、これを通す（docs/finance-design.md の「5.1」）
+   */
+  const amountsOf = (data, period) => publicAmounts(periodAmounts(data, period));
+
   function html() {
     if (state.sub === 'month') return monthHtml();
     if (state.sub === 'items') return itemsHtml();
@@ -232,7 +237,7 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     <section class="card empty">
       <div class="empty-icon">${icon('wallet')}</div>
       <h2>収入と固定費を入れましょう</h2>
-      <p>毎月の収入と、家賃・通信費などの固定費を入れると、毎月自由に使える額がわかります。返済中の会社の返済額は、固定費に自動で入ります。</p>
+      <p>毎月の収入と、家賃・通信費などの固定費を入れると、毎月自由に使える額がわかります。</p>
       <button type="button" class="btn btn-primary btn-block" data-action="b-sub" data-key="items">${icon('plus')}収支を入れる</button>
       <button type="button" class="btn btn-block mt-12" data-action="b-spend-add">${icon('edit')}出費だけ記録する</button>
       <p class="hint">収入や固定費を入れずに、出費だけ記録することもできます。あとから収入を入れると、自由に使える額や「今日あと」がわかるようになります。</p>
@@ -264,14 +269,14 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     const data = getData();
     if (isBudgetEmpty(data.budget)) return emptyGuideHtml();
     const period = currentPeriod();
-    const a = periodAmounts(data, period);
+    const a = amountsOf(data, period);
     const negative = a.free < 0;
 
     const hero = `
     <section class="card summary">
       <div class="hero-label">自由に使える額</div>
       <div class="hero-value ${negative ? 'is-neg' : ''}">${negative ? icon('alert') : ''}${money(a.free)}<span class="unit">円</span></div>
-      <p class="summary-foot">この期間の収入 <strong>${yen(a.income)}</strong> から、固定費・貯金の取り分・返済への上乗せを引いた額です。</p>
+      <p class="summary-foot">この期間の収入 <strong>${yen(a.income)}</strong> から、固定費・貯金の取り分を引いた額です。</p>
       ${
         // 出費だけを記録している人（収入を1つも入れていない）への一言
         !data.budget.incomes.length && !data.budget.entries.length
@@ -286,19 +291,16 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
 
   function barCardHtml(a) {
     const negative = a.free < 0;
-    const values = [a.savings, a.fixed, a.extra, Math.max(0, a.free)];
+    const values = [a.savings, a.fixed, Math.max(0, a.free)];
     const total = a.income;
     const pcts = negative ? values.map(() => 0) : shares(values);
     const parts = PARTS.map((p, i) => ({ ...p, value: values[i], pct: pcts[i] })).filter((p) => p.value > 0);
-    const debtLine = a.fixedLines.find((l) => l.kind === 'debt');
-    const laterLine = a.fixedLines.find((l) => l.kind === 'later');
-
     let visual;
     if (negative) {
       visual = `
       <div class="warn" role="alert">
         ${icon('alert')}
-        <span>固定費などが収入を ${yen(-a.free)} 上回っています。固定費・貯金の取り分・返済への上乗せを見直すか、収入の入れ忘れがないか確かめてください。</span>
+        <span>固定費などが収入を ${yen(-a.free)} 上回っています。固定費・貯金の取り分を見直すか、収入の入れ忘れがないか確かめてください。</span>
       </div>
       <button type="button" class="btn btn-block mt-12" data-action="b-sub" data-key="items">収支を見直す</button>`;
     } else if (total <= 0 || !parts.length) {
@@ -317,17 +319,14 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
       visual = `
       <div class="sbar" role="group" aria-label="${esc(`収入の使い道。${label}`)}">${blocks}</div>
       <div class="bar-readout" id="bar-readout" aria-live="polite">棒をタップすると、その額が出ます。</div>
-      <ul class="legend legend-parts">${legend}</ul>
-      ${debtLine ? `<p class="hint">固定費には、借入の返済 ${yen(debtLine.amount)}（${debtLine.companies}社）が入っています。</p>` : ''}
-      ${laterLine ? `<p class="hint">固定費には、後払いの支払い ${yen(laterLine.amount)}（${laterLine.count}件）も入っています。</p>` : ''}`;
+      <ul class="legend legend-parts">${legend}</ul>`;
     }
 
     const tableRows = [
       ['収入', moneyYen(a.income), ''],
       ['貯金の取り分', moneyYen(a.savings), negative || total <= 0 ? '—' : pctText(pcts[0], a.savings)],
       ['固定費', moneyYen(a.fixed), negative || total <= 0 ? '—' : pctText(pcts[1], a.fixed)],
-      ['返済への上乗せ', moneyYen(a.extra), negative || total <= 0 ? '—' : pctText(pcts[2], a.extra)],
-      ['自由に使える額', moneyYen(a.free), negative || total <= 0 ? '—' : pctText(pcts[3], Math.max(0, a.free))],
+      ['自由に使える額', moneyYen(a.free), negative || total <= 0 ? '—' : pctText(pcts[2], Math.max(0, a.free))],
     ]
       .map(([n, v, p]) => `<tr><th scope="row">${n}</th><td>${v}</td><td>${p}</td></tr>`)
       .join('');
@@ -351,17 +350,13 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     else if (l.dates?.length) notes.push(`${l.dates.map(md).join('・')}`);
     if (l.kind === 'uses') notes.push(`${yen(l.unit)} × ${l.count}回`);
     if (l.kind === 'periodic' && l.mode === 'spread') notes.push('月割りで積み立て');
-    if (l.kind === 'debt') notes.push(`${l.companies}社`);
-    if (l.kind === 'later') notes.push(`${l.count}件`);
     return notes.length ? `<small>${esc(notes.join('・'))}</small>` : '';
   }
 
   function breakdownHtml(a) {
-    // 後払いの支払い（自動の行）は、タップすると記録のタブへ（借り直しの記録を見られる）
+    // 「その他の固定費」（自動でまとめた行）も、ほかの行と同じ見た目（タップはできない）
     const row = (l) =>
-      l.kind === 'later'
-        ? `<li class="hb-bl-later"><button type="button" class="hb-bl-link" data-goto="records"><span class="bl-name">${esc(l.name)}${lineNote(l)}<small>タップすると、記録のタブへ</small></span><span class="bl-amt">${yen(l.amount)}</span></button></li>`
-        : `<li><span class="bl-name">${esc(l.name)}${lineNote(l)}${l.overridden ? '<span class="tag accent">この期間だけ変更</span>' : ''}</span><span class="bl-amt">${yen(l.amount)}</span></li>`;
+      `<li><span class="bl-name">${esc(l.name)}${lineNote(l)}${l.overridden ? '<span class="tag accent">この期間だけ変更</span>' : ''}</span><span class="bl-amt">${yen(l.amount)}</span></li>`;
     const inc = a.incomeLines.length ? a.incomeLines.map(row).join('') : '<li class="bl-empty">この期間に入る収入はありません</li>';
     const fx = a.fixedLines.length ? a.fixedLines.map(row).join('') : '<li class="bl-empty">この期間に払う固定費はありません</li>';
     return `
@@ -404,14 +399,13 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     commit,
     rerender,
     quick,
-    streakHtml,
     kit: { textField, readYen, md, money, moneyYen, brow, shares, pctText, nowISO, refreshForm, calmEnter },
   });
 
   // 履歴の画面（期間ごとの結果・前の期間との比べ・最近12期間の棒グラフ）。ファイルは js/budget-history.js
   const historyView = createHistoryView({ getData, rerender, kit: { md, moneyYen, emptyGuideHtml } });
 
-  // 「もしも」の画面（変更を重ねて、自由に使える額と返済の変化を試す。実データは変えない）。ファイルは js/budget-whatif.js
+  // 「もしも」の画面（変更を重ねて、自由に使える額の変化を試す。実データは変えない）。ファイルは js/budget-whatif.js
   const whatifView = createWhatIfView({
     getData,
     currentPeriod,
@@ -423,8 +417,8 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     const data = getData();
     const b = data.budget;
     const period = currentPeriod();
-    const a = periodAmounts(data, period);
-    return `${periodNav(period)}${paydayCardHtml(b.settings)}${incomesCardHtml(b, a)}${entriesCardHtml(b, a)}${fixedCardHtml(b, a)}${savingsCardHtml(b.settings, a)}${extraCardHtml(data)}<div id="b-totals">${totalsHtml(a)}</div>`;
+    const a = amountsOf(data, period);
+    return `${periodNav(period)}${paydayCardHtml(b.settings)}${incomesCardHtml(b, a)}${entriesCardHtml(b, a)}${fixedCardHtml(b, a)}${savingsCardHtml(b.settings, a)}${totalsHtml(a)}`;
   }
 
   function paydayCardHtml(s) {
@@ -502,30 +496,22 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
   }
 
   function fixedCardHtml(b, a) {
-    const debtLine = a.fixedLines.find((l) => l.kind === 'debt');
-    const debtRow = debtLine
-      ? brow({
-          attrs: 'data-goto="home"',
-          name: '借入の返済（自動）',
-          sub: `返済中の${debtLine.companies}社の、毎月の返済額の合計。ホームで変えます`,
-          amount: yen(debtLine.amount),
-        })
-      : '';
-    const laterLine = a.fixedLines.find((l) => l.kind === 'later');
-    const laterRow = laterLine
-      ? brow({
-          attrs: 'data-goto="records"',
-          name: '後払いの支払い（自動）',
-          sub: `この期間に支払う日が来る後払い ${laterLine.count}件の合計。記録のタブで変えます`,
-          amount: yen(laterLine.amount),
-        })
+    // 「その他の固定費」（自動でまとめた行）：タップできない。固定費の一覧の最後（「その他」の見出しの下の最後）に置く
+    const otherLine = a.fixedLines.find((l) => l.id === OTHER_FIXED_ID);
+    const otherRow = otherLine
+      ? `
+        <div class="brow is-auto" id="b-fixed-other">
+          <span class="brow-main"><span class="brow-name">${esc(otherLine.name)}</span><span class="brow-sub">自動で計算されます</span></span>
+          <span class="brow-amt">${yen(otherLine.amount)}</span>
+          <span class="brow-go"></span>
+        </div>`
       : '';
     const groups = FIXED_CATEGORIES.map((c) => ({ c, items: b.fixed.filter((f) => f.category === c.key) }))
-      .filter((g) => g.items.length)
+      .filter((g) => g.items.length || (g.c.key === 'other' && otherRow))
       .map((g) => {
         const rows = g.items
           .map((it) => {
-            const line = a.fixedLines.find((l) => l.id === it.id && l.kind !== 'debt' && l.kind !== 'later');
+            const line = a.fixedLines.find((l) => l.id === it.id);
             let sub = fixedSub(it, line);
             let muted = false;
             if (it.enabled === false) {
@@ -546,15 +532,14 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
             });
           })
           .join('');
-        return `<h3 class="sub-title">${g.c.label}</h3><div class="brow-list">${rows}</div>`;
+        return `<h3 class="sub-title">${g.c.label}</h3><div class="brow-list">${rows}${g.c.key === 'other' ? otherRow : ''}</div>`;
       })
       .join('');
     return `
     <section class="card">
       <h2 class="card-title">固定費</h2>
       <p class="card-sub">家賃・通信費・保険など。年払いは「払う月にまとめて」入れます。昼食のように「単価×回数」で入れたものは、あとで出費として記録しなくて大丈夫です。</p>
-      ${debtRow || laterRow ? `<div class="brow-list">${debtRow}${laterRow}</div>` : ''}
-      ${groups || (debtRow || laterRow ? '' : '<p class="empty-text">まだ固定費が入っていません</p>')}
+      ${groups || '<p class="empty-text">まだ固定費が入っていません</p>'}
       <button type="button" class="btn btn-block mt-12" data-action="b-fixed-add">${icon('plus')}固定費を追加</button>
     </section>`;
   }
@@ -570,32 +555,16 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     </section>`;
   }
 
-  function extraCardHtml(data) {
-    const hasDebts = activeDebts(data).length > 0;
-    return `
-    <section class="card">
-      <h2 class="card-title">返済への上乗せ</h2>
-      ${
-        hasDebts
-          ? `<p class="card-sub">毎月の返済のほかに、借金の返済に回す額です。</p>
-      ${yenField('bz-extra', '毎月の上乗せ額', data.plan.monthlyExtra ? num(data.plan.monthlyExtra) : '', 'placeholder="0"')}
-      <p class="hint">提案の画面の「毎月の余剰金」と同じ値です。どちらで変えても、両方に反映されます。<button type="button" class="link-btn" data-goto="plan">提案を見る</button></p>`
-          : `<p class="hint">返済中の会社がありません。ホームで会社を登録すると、返済額が固定費に自動で入り、ここで上乗せを決められます。<button type="button" class="link-btn" data-goto="home">ホームへ</button></p>`
-      }
-    </section>`;
-  }
-
   function totalsHtml(a) {
     const negative = a.free < 0;
     return `
-    <section class="card">
+    <section class="card" id="b-totals">
       <h2 class="card-title">この期間の合計</h2>
       <table class="sum-table">
         <tbody>
           <tr><th scope="row">収入</th><td>${yen(a.income)}</td></tr>
           <tr><th scope="row">− 固定費</th><td>${yen(a.fixed)}</td></tr>
           <tr><th scope="row">− 貯金の取り分</th><td>${yen(a.savings)}</td></tr>
-          <tr><th scope="row">− 返済への上乗せ</th><td>${yen(a.extra)}</td></tr>
         </tbody>
         <tfoot>
           <tr class="is-total"><th scope="row">＝ 自由に使える額</th><td class="${negative ? 'is-neg' : ''}">${negative ? icon('alert') : ''}${moneyYen(a.free)}</td></tr>
@@ -696,7 +665,7 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     }
     const period = currentPeriod();
     const kind = it?.kind ?? 'monthly';
-    const line = it ? periodAmounts(data, period).incomeLines.find((l) => l.id === it.id && l.kind !== 'entry') : null;
+    const line = it ? amountsOf(data, period).incomeLines.find((l) => l.id === it.id && l.kind !== 'entry') : null;
     const months = it?.months?.length ? it.months : kind === 'months' ? [] : [6, 12];
     const override = line
       ? overrideSection(period, {
@@ -847,7 +816,7 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
     const period = currentPeriod();
     const kind = it?.kind ?? 'monthly';
     const u = it?.uses ?? { by: 'weekdays', days: WEEKDAYS_DEFAULT, skipHolidays: true, count: 0 };
-    const line = it ? periodAmounts(data, period).fixedLines.find((l) => l.id === it.id && l.kind !== 'debt' && l.kind !== 'later') : null;
+    const line = it ? amountsOf(data, period).fixedLines.find((l) => l.id === it.id) : null;
     let override = '';
     if (line) {
       override =
@@ -1041,7 +1010,7 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
       return;
     }
     const { values } = readSavingsForm(form);
-    const income = periodAmounts(getData(), periodByKey(form.dataset.period)).income;
+    const income = amountsOf(getData(), periodByKey(form.dataset.period)).income;
     box.innerHTML = `この期間の貯金の取り分：<strong>${yen(savingsOf({ savings: values }, income))}</strong>`;
   }
 
@@ -1170,20 +1139,6 @@ export function createBudgetView({ getData, persist, rerender, goTab, streakHtml
 
   /** 入力のたびに呼ばれる。@returns {boolean} 家計の入力欄なら true */
   function onInput(t) {
-    if (t.id === 'bz-extra') {
-      const v = parseYen(t.value);
-      if (v !== null && (Number.isNaN(v) || v > BUDGET_LIMITS.yen)) {
-        setError(t.id, '数字で入れてください（例：50000 または 5万）');
-        return true;
-      }
-      setError(t.id, '');
-      const data = getData();
-      data.plan.monthlyExtra = v ?? 0;
-      persist();
-      const box = $('#b-totals');
-      if (box) box.innerHTML = totalsHtml(periodAmounts(data, currentPeriod()));
-      return true;
-    }
     const form = t.closest?.('.bform');
     if (!form) return false;
     refreshForm(form);

@@ -1,4 +1,4 @@
-// 家計タブ「もしも」の画面：変更を重ねて、自由に使える額（と、返済の完済時期・利息）がどう変わるかを試す
+// 家計タブ「もしも」の画面：変更を重ねて、自由に使える額がどう変わるかを試す
 //
 // 計算は js/budget.js の whatIf を呼ぶだけにして、ここには書かない（ここにあるのは、表示用の整形と、入力の読み取りだけ）。
 // 画面の作り方は budget-spends.js と同じ：data-action は "b-" で始める、フォームは FORMS の表（budget-view.js の FORMS に、ここの forms を足す）、
@@ -6,10 +6,12 @@
 //
 // 実際のデータは変えない。試している変更（changes）は、この中のメモリにだけあり、保存しない（アプリを閉じる・データを読み込み直す・消すと、なくなる）。
 // だから、家計のデータを変えるときに通す commit() は使わない。「実際に反映する」ボタンも作らない（実際に変えたいときは「収支」で直接変える）。
-// budget-view.js が createWhatIfView() を呼んで、「もしも」の小タブに組み込む。
+// budget-view.js が createWhatIfView() を呼んで、「もしも」のタブに組み込む。
+// 2.0.0 から、借金にかかわる変更（返済への上乗せ）と返済への影響は出さない（家計側から借金を消す。docs/finance-design.md の「5」）。
+// 結果は publicAmounts を通す（自由に使える額は periodAmounts と同じ）。
 
-import { esc, num, yen, duration, monthLabel } from './format.js';
-import { activeDebts, isBudgetEmpty, whatIf } from './budget.js';
+import { esc, num, yen } from './format.js';
+import { isBudgetEmpty, publicAmounts, whatIf } from './budget.js';
 import { icon } from './icons.js';
 import { closeSheet, confirmDialog, openSheet, sheetHead, toast, yenField } from './ui.js';
 
@@ -49,7 +51,7 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
     ...data.budget.fixed.filter((x) => x.enabled !== false).map((item) => ({ target: 'fixed', item })),
   ];
 
-  /** 今のデータに合う変更だけ（試している間に、項目が消された・返済がなくなったときは、その変更を捨てる） */
+  /** 今のデータに合う変更だけ（試している間に、項目が消されたときは、その変更を捨てる） */
   function liveChanges(data) {
     if (boundTo !== data) {
       changes = [];
@@ -57,7 +59,6 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
     }
     changes = changes.filter((c) => {
       if (c.type === 'add') return true;
-      if (c.type === 'extra') return activeDebts(data).length > 0;
       return !!findItem(data, c.target, c.id);
     });
     return changes;
@@ -72,41 +73,10 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
     const t = (v) => (html ? esc(v) : v);
     const b = (v) => (html ? `<strong class="nobr">${esc(v)}</strong>` : v); // 数字と「円」の間で折り返さない
     const y = (v) => (html ? `<span class="nobr">${yen(v)}</span>` : yen(v));
-    if (c.type === 'extra') return `返済への上乗せ：${y(data.plan.monthlyExtra)} → ${b(yen(c.value))}`;
     if (c.type === 'add') return `仮の${TARGET_LABEL[c.target]}「${t(c.item.name)}」毎月 ${b(yen(c.item.amount))} を足す`;
     const it = findItem(data, c.target, c.id);
     if (c.type === 'off') return `${t(it.name)}（${TARGET_LABEL[c.target]}）をオフにする`;
     return `${t(it.name)}（${TARGET_LABEL[c.target]}）の${amountLabel(c.target, it)}：${y(it.amount)} → ${b(yen(c.amount))}`;
-  }
-
-  /** 完済時期と利息の比べ（返済への上乗せを変えたとき） */
-  function planHtml(plan) {
-    const fin = (s) => (s.finished ? `${duration(s.months)}（${monthLabel(s.months)}ごろ）` : '完済できません');
-    let monthsDiff = '';
-    if (plan.monthsSaved !== null) {
-      monthsDiff =
-        plan.monthsSaved > 0
-          ? `<span class="wi-diff">${icon('arrow-down')}${duration(plan.monthsSaved)} 早まります</span>`
-          : plan.monthsSaved < 0
-            ? `<span class="wi-diff">${icon('arrow-up')}${duration(-plan.monthsSaved)} 遅くなります</span>`
-            : `<span class="wi-diff">${icon('minus')}変わりません</span>`;
-    }
-    let interestDiff = '';
-    if (plan.interestSaved !== null) {
-      interestDiff =
-        plan.interestSaved > 0
-          ? `<span class="wi-diff">${icon('arrow-down')}<span class="nobr">−${yen(plan.interestSaved)}</span>（減ります）</span>`
-          : plan.interestSaved < 0
-            ? `<span class="wi-diff">${icon('arrow-up')}<span class="nobr">+${yen(-plan.interestSaved)}</span>（増えます）</span>`
-            : `<span class="wi-diff">${icon('minus')}変わりません</span>`;
-    }
-    return `
-    <h3 class="sub-title">返済への影響</h3>
-    <p class="hint mb-8">返済への上乗せを <span class="nobr">${yen(plan.before.monthlyExtra)}</span> → <strong class="nobr">${yen(plan.after.monthlyExtra)}</strong> にしたときの、おすすめの返し方どうしの比べです。</p>
-    <dl class="wi-plan">
-      <div><dt>全社を完済するまで</dt><dd id="wi-plan-months">${fin(plan.before)} → <strong>${fin(plan.after)}</strong>${monthsDiff}</dd></div>
-      <div><dt>これから払う利息の合計</dt><dd id="wi-plan-interest">${plan.before.finished ? yen(plan.before.totalInterest) : '—'} → <strong>${plan.after.finished ? yen(plan.after.totalInterest) : '—'}</strong>${interestDiff}</dd></div>
-    </dl>`;
   }
 
   function resultHtml(res, count, period) {
@@ -114,7 +84,7 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
       return `
       <section class="card" id="wi-result">
         <h2 class="card-title">自由に使える額の変化</h2>
-        <p class="empty-text">下の「変更を足す」から、固定費や収入、返済への上乗せを変えてみてください。結果がここに出ます。</p>
+        <p class="empty-text">下の「変更を足す」から、固定費や収入を変えてみてください。結果がここに出ます。</p>
       </section>`;
     }
     const dp = dir(res.perPeriod);
@@ -136,7 +106,6 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
       </div>
       <p class="wi-ba">この期間の自由に使える額：<span class="nobr">${money(res.base.free)}</span> → <strong class="nobr" id="wi-after">${money(res.changed.free)}</strong></p>
       ${negative ? `<p class="warn" role="alert">${icon('alert')}<span>この変更だと、この期間の自由に使える額が <span class="nobr">${yen(-res.changed.free)}</span> のマイナスになります。</span></p>` : ''}
-      ${res.plan ? planHtml(res.plan) : ''}
     </section>`;
   }
 
@@ -151,7 +120,6 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
       )
       .join('');
     const hasItems = itemList(data).length > 0;
-    const hasDebts = activeDebts(data).length > 0;
     return `
     <section class="card" id="wi-changes">
       <h2 class="card-title">試している変更${list.length ? `（${list.length}件）` : ''}</h2>
@@ -162,10 +130,8 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
         <button type="button" class="btn btn-block" data-action="b-wi-amount" ${hasItems ? '' : 'disabled'}>${icon('edit')}項目の金額を変える</button>
         <button type="button" class="btn btn-block" data-action="b-wi-off" ${hasItems ? '' : 'disabled'}>${icon('minus')}項目をオフにする</button>
         <button type="button" class="btn btn-block" data-action="b-wi-add">${icon('plus')}仮の項目を足す</button>
-        <button type="button" class="btn btn-block" data-action="b-wi-extra" ${hasDebts ? '' : 'disabled'}>${icon('wallet')}返済への上乗せを変える</button>
       </div>
       ${hasItems ? '' : '<p class="hint">金額を変えられる収入・固定費が、まだ入っていません。「収支」で入れるか、「仮の項目を足す」を使えます。</p>'}
-      ${hasDebts ? '' : '<p class="hint">返済中の会社がないので、返済への上乗せは変えられません。</p>'}
       ${list.length ? '<button type="button" class="btn btn-block mt-12" data-action="b-wi-clear">試した変更をすべてやめる</button>' : ''}
       <p class="hint">実際に変えたいときは、「収支」で直接変えてください。<button type="button" class="link-btn" data-action="b-sub" data-key="items">収支へ</button></p>
     </section>`;
@@ -176,7 +142,8 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
     if (isBudgetEmpty(data.budget)) return emptyGuideHtml();
     const period = currentPeriod();
     const list = liveChanges(data);
-    const res = whatIf(data, list.map(({ n, ...c }) => c), period);
+    const r = whatIf(data, list.map(({ n, ...c }) => c), period);
+    const res = { ...r, base: publicAmounts(r.base), changed: publicAmounts(r.changed) };
     return `
     ${periodNav(period)}
     <p class="note wi-intro">${icon('info')}<span>実際のデータは変わりません。ここで試した変更は保存されず、アプリを閉じると消えます。</span></p>
@@ -203,7 +170,6 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
   /** 同じ項目への、前の「金額を変える」「オフにする」は、新しい変更で置き換える */
   const addChange = (c, message = '変更を足しました（実際のデータは変わりません）') => {
     if (c.type === 'amount' || c.type === 'off') changes = changes.filter((x) => !(x.id === c.id && x.target === c.target && (x.type === 'amount' || x.type === 'off')));
-    if (c.type === 'extra') changes = changes.filter((x) => x.type !== 'extra');
     changes.push({ n: ++seq, ...c });
     closeSheet();
     rerender();
@@ -312,35 +278,6 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
     addChange({ type: 'add', target: v.target, item });
   }
 
-  // 返済への上乗せを変える
-  function openExtraForm() {
-    const data = getData();
-    if (!activeDebts(data).length) return;
-    openSheet(`
-    ${sheetHead('返済への上乗せを変える')}
-    <form id="b-wi-extra-form" class="bform" novalidate>
-      ${yenField('we-value', '新しい毎月の上乗せ額', '')}
-      <div class="preview" id="we-preview">今の上乗せ：<strong>${yen(data.plan.monthlyExtra)}</strong>（提案の「毎月の余剰金」と同じ値）</div>
-      <p class="hint mb-8">自由に使える額と、完済の時期・利息がどう変わるかを試します。実際の値は変わりません。</p>
-      <button type="submit" class="btn btn-primary btn-block">この変更を試す</button>
-    </form>`);
-    refreshForm($('#b-wi-extra-form'));
-    calmEnter($('#b-wi-extra-form'));
-  }
-  function readExtraForm() {
-    const errors = {};
-    const v = readYen('we-value', { min: 0, label: '上乗せ額' });
-    if (v.error) errors['we-value'] = v.error;
-    return { values: { value: v.value }, errors };
-  }
-  function submitExtra(form) {
-    const { values, errors } = readExtraForm();
-    form.dataset.submitted = '1';
-    refreshForm(form);
-    if (Object.keys(errors).length) return;
-    addChange({ type: 'extra', value: values.value });
-  }
-
   async function clearAll() {
     const ok = await confirmDialog({ title: '試した変更をすべてやめますか？', message: '実際のデータは変わりません。', okLabel: 'すべてやめる' });
     if (!ok) return;
@@ -359,9 +296,6 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
         return true;
       case 'b-wi-add':
         openAddForm();
-        return true;
-      case 'b-wi-extra':
-        openExtraForm();
         return true;
       case 'b-wi-remove':
         changes = changes.filter((c) => c.n !== Number(btn.dataset.n));
@@ -383,7 +317,6 @@ export function createWhatIfView({ getData, currentPeriod, rerender, kit }) {
       'b-wi-amount-form': { read: readAmountForm, submit: submitAmount, ids: ['wa-amount'], preview: previewAmount },
       'b-wi-off-form': { read: () => ({ values: {}, errors: {} }), submit: submitOff, ids: [], preview: previewOff },
       'b-wi-add-form': { read: readAddForm, submit: submitAdd, ids: ['wd-name', 'wd-amount'] },
-      'b-wi-extra-form': { read: readExtraForm, submit: submitExtra, ids: ['we-value'] },
     },
   };
 }

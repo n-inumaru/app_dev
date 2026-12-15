@@ -1676,11 +1676,6 @@ details[open] > summary::before {
   background: var(--series-3);
 }
 
-.sb-extra {
-  background: var(--series-4);
-  color: var(--on-series-4);
-}
-
 .sb-free {
   background: var(--series-1);
 }
@@ -1835,6 +1830,11 @@ details[open] > summary::before {
 .brow.is-muted .brow-amt {
   color: var(--ink-2);
   font-weight: 500;
+}
+
+/* 収支の固定費の「その他の固定費」（自動でまとめた行）：押せないので、押したときの色を付けない */
+.brow.is-auto:active {
+  background: none;
 }
 
 .sum-table th,
@@ -2465,39 +2465,6 @@ details[open] > summary::before {
   color: var(--ink);
 }
 
-.wi-plan {
-  display: grid;
-  gap: 10px;
-  margin: 0;
-}
-
-.wi-plan > div {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-2);
-}
-
-.wi-plan dt {
-  color: var(--ink-2);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.wi-plan dd {
-  margin: 2px 0 0;
-  font-size: 15px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.wi-diff {
-  display: block;
-  margin-top: 2px;
-  color: var(--ink-2);
-  font-size: 13px;
-  font-weight: 700;
-}
-
 .wi-diff .icon {
   width: 14px;
   height: 14px;
@@ -3110,33 +3077,6 @@ dialog::backdrop {
   color: var(--ink);
 }
 
-/* 家計「今月」の今日のカードの中の1行 */
-.hb-streak-line {
-  flex-wrap: nowrap;
-  justify-content: flex-start;
-  margin: 0 0 12px;
-  padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--good-ink) 35%, transparent);
-  border-radius: 12px;
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 1.5;
-}
-
-.hb-streak-line.is-zero {
-  border-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
-}
-
-.hb-streak-line .icon {
-  flex: none;
-  width: 18px;
-  height: 18px;
-}
-
-.hb-streak-line .hb-streak-text strong {
-  font-size: 17px;
-}
-
 /* 記録タブの「借り直しを記録」 */
 .hb-add {
   margin-bottom: 14px;
@@ -3240,30 +3180,6 @@ dialog::backdrop {
 
 .hb-since {
   font-variant-numeric: tabular-nums;
-}
-
-/* 家計「今月」の内訳：後払いの支払いの行（タップで記録タブへ） */
-.bl-list li.hb-bl-later {
-  padding: 0;
-}
-
-.hb-bl-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: 44px;
-  padding: 8px 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-}
-
-.hb-bl-link:active {
-  background: var(--surface-2);
 }
 
 /* ---- ボーナスの使い道・返す順番・解約の手続き（.hb-bn-*・.hb-cl-*・.hb-od-*・.hb-tags） ---- */

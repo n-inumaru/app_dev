@@ -46,10 +46,10 @@ export function createHabitView({ getData, persist, rerender, reopenSettings }) 
   // =====================================================================
 
   /**
-   * 連続日数の表示。kind＝'home'（ホームの一番上のカード。「借り直しを記録」ボタンつき）／'line'（家計「今月」の今日のカードの中の1行）
-   * 数え始めていないとき（since がない・今日が数え始めより前）は、ホームはボタンだけ、1行は出さない。
+   * 連続日数の表示（プランのホームの一番上のカード。「借り直しを記録」ボタンつき）。2.0.0 から、家計「今月」には出さない。
+   * 数え始めていないとき（since がない・今日が数え始めより前）は、ボタンだけ。
    */
-  function streakHtml(kind = 'home') {
+  function streakHtml() {
     const data = getData();
     const s = streakOf(data, todayISO());
     let text = '';
@@ -63,9 +63,6 @@ export function createHabitView({ getData, persist, rerender, reopenSettings }) 
       } else {
         text = `借り直しなし <strong>${s.days}日</strong>連続<span class="hb-best">（最長 ${s.longest}日）</span>`;
       }
-    }
-    if (kind === 'line') {
-      return s.started ? `<div class="hb-streak hb-streak-line ${tone}" id="hb-streak" role="status">${icon(ic)}<span class="hb-streak-text">${text}</span></div>` : '';
     }
     return `
     <section class="card hb-streak ${s.started ? tone : ''}" id="hb-streak">

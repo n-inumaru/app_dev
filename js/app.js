@@ -60,7 +60,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '2.0.0';
 const APP_NAME = 'Finance';
 // 下のタブ：家計の4つ（ロックなし）と「プラン」（内部名 vault。借金の画面をまとめて、ここに入るときだけロック）
 const TITLES = { month: '今月', items: '収支', history: '履歴', whatif: 'もしも', vault: 'プラン' };
@@ -117,7 +117,7 @@ function persist({ touch = true } = {}) {
 }
 
 // 家計の4つのタブ（今月・収支・履歴・もしも）。画面は js/budget-view.js
-const budgetView = createBudgetView({ getData: () => data, persist, rerender: () => render(), goTab: (tab) => switchTab(tab), streakHtml: () => habitView.streakHtml('line') });
+const budgetView = createBudgetView({ getData: () => data, persist, rerender: () => render(), goTab: (tab) => switchTab(tab) });
 
 // 借り直しの記録・借り直しなし ○日連続・後払いの名前の設定。画面は js/habit-view.js（data-action は h- で始まる）
 const habitView = createHabitView({ getData: () => data, persist, rerender: () => render(), reopenSettings: () => openSettings() });
@@ -290,7 +290,7 @@ function homeBanners() {
 
 function viewHome() {
   const banners = homeBanners();
-  const streak = data.debts.length ? habitView.streakHtml('home') : ''; // 借り直しなし ○日連続（一番上）
+  const streak = data.debts.length ? habitView.streakHtml() : ''; // 借り直しなし ○日連続（一番上）
   if (!data.debts.length) {
     return `${banners}
     <section class="card empty">
@@ -1363,18 +1363,17 @@ async function openSettings() {
     </div>`);
 }
 
-/** 設定の「家計の計算について」（ロック中も出す。借金の文言はフェーズ3で消す） */
+/** 設定の「家計の計算について」（ロック中も出す。借金の文言は入れない。docs/finance-design.md の「5」） */
 function budgetCalcHtml() {
   return `
       <section class="set-sec" id="settings-budget-calc">
         <h3 class="set-title">${icon('wallet')}家計の計算について</h3>
         <ul class="set-list">
           <li><strong>期間</strong>：1か月は「給料日 〜 次の給料日の前日」です。給料日が土日祝にあたるときは、設定で前の平日に前倒しできます。</li>
-          <li><strong>自由に使える額</strong>：収入 − 固定費 − 貯金の取り分 − 返済への上乗せ（円未満は切り捨て）。ボーナスや年払いは、支給日・支払日が入る期間にまとめて入ります。借入の返済額は、固定費に自動で入ります。</li>
+          <li><strong>自由に使える額</strong>：収入 − 固定費 − 貯金の取り分（円未満は切り捨て）。ボーナスや年払いは、支給日・支払日が入る期間にまとめて入ります。</li>
           <li><strong>今日あと</strong>：（自由に使える額 − 今日より前の出費）を、今日を含む残り日数で割った「今日の目安」から、今日の出費を引いた額です。使いすぎた分は、明日以降の目安に回ります。</li>
           <li><strong>余り</strong>：自由に使える額 − 使った額。次の期間には繰り越さず、毎月リセットします。</li>
           <li><strong>履歴</strong>：期間が終わると、使えた額・使った額・余りを自動で記録します（アプリを開かなかった期間は、そのときの設定で計算します）。終わった期間の出費を直すと、その期間の使った額と余りも直ります。収入・固定費・自由に使える額は、記録した時点のままです。給料日を変えると、前の区切りの履歴はそのまま残り、重なる期間に印がつきます。</li>
-          <li>返済の記録は出費ではないので、家計の「使った額」には入りません。</li>
         </ul>
       </section>`;
 }

@@ -901,8 +901,7 @@ const g3 = G3.page;
 const m3 = mk(g3);
 await openApp(g3, hData({ sources: SRC }));
 ok((await hero(g3)) === '170,000円', '今の期間（12/15〜1/14）の自由に使える額：170,000円（25万 − 7万 − 1万）');
-ok(await g3.evaluate(() => document.querySelector('#today-card').firstElementChild.id === 'hb-streak'), '今日のカードの一番上に連続日数の1行');
-ok((await streakText(g3)) === '借り直しなし 7日連続（最長 7日）', `今日のカード：${await streakText(g3)}`);
+ok((await g3.locator('#hb-streak, [data-action="h-borrow-add"]').count()) === 0 && !flat(await txt(g3, '#today-card')).includes('借り直し'), '今日のカードに、連続日数と「借り直しを記録」は出ない（2.0.0。プランのホームだけ）');
 await tab(g3, 'records');
 await g3.click('.hb-add');
 await m3.sheetOpen();
@@ -950,27 +949,24 @@ await m3.sheetClosed();
 }
 await tab(g3, 'budget');
 ok((await hero(g3)) === '170,000円', '今の期間は、変わらない（170,000円。支払う日は次の期間）');
-ok((await streakText(g3)) === '今日は借り直しがありました。明日からまた数えます（最長 6日）', '今日のカードの1行も、0日の言葉');
+ok((await g3.locator('#hb-streak').count()) === 0, '借り直しのあとも、今日のカードに連続日数は出ない');
 await g3.click('[data-action="b-next"]');
 ok((await txt(g3, '.pnav-range')) === '1月15日〜2月14日' && (await hero(g3)) === '150,000円', '次の期間（1/15〜2/14）の自由に使える額：150,000円');
-ok((await g3.locator('.hint', { hasText: '固定費には、後払いの支払い 20,000円（1件）も入っています' }).count()) === 1, '積み上げ棒の下に「後払いの支払い 20,000円（1件）も入っています」');
+ok(!flat(await txt(g3, '.view')).includes('後払い'), '今月に「後払い」の語は出ない（積み上げ棒の下のヒントもない）');
 await g3.click('details.breakdown summary');
 {
-  const li = flat(await g3.locator('li.hb-bl-later').innerText());
-  ok(li.includes('後払いの支払い') && li.includes('1件') && li.includes('20,000円'), `今月の内訳に自動の1行：${li}`);
-  const h = await g3.locator('.hb-bl-link').boundingBox();
-  ok(h.height >= 44, `タップできる行は44px以上（${Math.round(h.height)}px）`);
+  const bl = flat(await txt(g3, '.breakdown'));
+  ok(bl.includes('その他の固定費 30,000円') && !bl.includes('後払い') && !bl.includes('件'), `今月の内訳：借入の返済 1万＋後払い 2万を「その他の固定費 30,000円」の1行に（件数なし）：${bl}`);
+  ok((await g3.locator('.breakdown button, .breakdown [data-goto]').count()) === 0, '内訳の行はタップできない');
 }
-await g3.click('.hb-bl-link');
-ok((await g3.locator('[data-vtab="records"][aria-pressed="true"]').count()) === 1 && (await g3.locator('.hb-rec').count()) === 1, '内訳の行をタップすると、記録のタブへ');
-await tab(g3, 'budget');
 await tab(g3, 'items');
 {
-  const row = flat(await g3.locator('.brow', { hasText: '後払いの支払い（自動）' }).innerText());
-  ok(row.includes('1件') && row.includes('20,000円'), `収支の固定費に自動の1行：${row}`);
+  const row = flat(await txt(g3, '#b-fixed-other'));
+  ok(row.includes('その他の固定費') && row.includes('30,000円') && !row.includes('件'), `収支の固定費に「その他の固定費」の1行：${row}`);
   ok((await txt(g3, '#b-totals')).includes('自由に使える額 150,000円'), '収支の合計：自由に使える額 150,000円（次の期間）');
-  await g3.click('.brow:has-text("後払いの支払い（自動）")');
-  ok((await g3.locator('[data-vtab="records"][aria-pressed="true"]').count()) === 1, '収支の行をタップしても、記録のタブへ');
+  await g3.click('#b-fixed-other');
+  ok((await currentTab(g3)) === 'items' && !(await g3.evaluate(() => document.getElementById('sheet').open)), '収支の「その他の固定費」を押しても、どこへも移らない');
+  await tab(g3, 'records');
 }
 step('G3 後払いの編集と削除：自由に使える額が連動して変わり、削除で元に戻る');
 await g3.locator('.hb-rec [data-action="h-borrow-edit"]').click();
@@ -1119,7 +1115,7 @@ async function reviewHb(label, opts, width, zero) {
   // 家計「今月」の今日のカード
   await tab(p, 'budget');
   await p.waitForSelector('#today-card');
-  ok(await noOverflow(p) && (await clipped('.hb-streak-line, .hb-streak-text')).length === 0, `${label}：今月の今日のカードの連続日数：はみ出し・切れなし`);
+  ok(await noOverflow(p) && (await p.locator('#hb-streak').count()) === 0, `${label}：今月ははみ出さず、連続日数は出ない`);
   await shot(`${label}-month`, p, false);
   // 記録タブ
   await tab(p, 'records');
@@ -1976,6 +1972,130 @@ step('K6 通知が許可されていないとき：その旨と直し方。幅36
   await p.locator('#nt-json').scrollIntoViewIfNeeded();
   await shot('w360-dark-notify-on', p, false);
   await c.context.close();
+}
+
+// ===============================================================
+// L. 家計側から借金を消す（2.0.0 フェーズ3。docs/finance-design.md の「5」）
+// ===============================================================
+step('L1 家計側の画面に「借」「返済」「完済」「上乗せ」「会社」の文字が出ない（今月・収支・履歴・もしも・設定〔ロック中〕・空の状態）');
+{
+  const DEBT_WORDS = ['借', '返済', '完済', '上乗せ', '会社'];
+  // 画面に見える文字と、読み上げ用の名前（aria-label・title）を集める
+  const screenText = (p, sel) =>
+    p.evaluate((q) => {
+      const root = document.querySelector(q);
+      if (!root) return '';
+      const attrs = [...root.querySelectorAll('[aria-label], [title]')].map((e) => `${e.getAttribute('aria-label') || ''} ${e.getAttribute('title') || ''}`);
+      return `${root.innerText} ${attrs.join(' ')}`;
+    }, sel);
+  const noDebtWords = async (p, sel, label) => {
+    const t = flat(await screenText(p, sel));
+    const found = DEBT_WORDS.filter((w) => t.includes(w));
+    ok(t.length > 0 && found.length === 0, `${label}：借金の語が出ない${found.length ? `（出ている：${found.join('・')}）` : ''}`);
+  };
+  const lockWith = async (p, pin) => {
+    const x = mk(p);
+    await p.click('[data-action="open-settings"]');
+    await p.click('[data-action="lock-setup"]');
+    await p.waitForFunction(() => document.getElementById('pinpad').open);
+    await x.typePin('#pinpad', pin);
+    await p.waitForFunction(() => document.querySelector('#pinpad .pin-title')?.textContent === 'もう一度入力');
+    await x.typePin('#pinpad', pin);
+    await p.waitForFunction(() => document.getElementById('modal').open);
+    await x.answer(false); // 指紋・顔認証は使わない
+    await p.reload(); // 読み直すとプランはロックに戻る
+    await p.waitForSelector('#app:not([hidden])');
+  };
+  const checkAll = async (p, label) => {
+    // 今月（内訳・表も開く）
+    await tab(p, 'month');
+    await p.waitForSelector('#today-card, .empty');
+    for (const sel of ['details.breakdown summary', '.table-view summary']) if (await p.locator(sel).count()) await p.click(sel);
+    await noDebtWords(p, '#view', `${label}：今月`);
+    await noDebtWords(p, '.topbar', `${label}：上のバー`);
+    // 収支
+    await tab(p, 'items');
+    await noDebtWords(p, '#view', `${label}：収支`);
+    // 履歴
+    await tab(p, 'history');
+    await noDebtWords(p, '#view', `${label}：履歴`);
+    // もしも（変更を1つ足した結果も）
+    await tab(p, 'whatif');
+    await noDebtWords(p, '#view', `${label}：もしも`);
+    await p.click('[data-action="b-wi-add"]');
+    await p.waitForFunction(() => document.getElementById('sheet').open);
+    await noDebtWords(p, '#sheet', `${label}：もしもの仮の項目のシート`);
+    await p.fill('#wd-name', 'テスト習い事');
+    await p.fill('#wd-amount', '8000');
+    await p.click('#sheet form button[type="submit"]');
+    await p.waitForFunction(() => !document.getElementById('sheet').open);
+    await noDebtWords(p, '#view', `${label}：もしも（変更を足したあと）`);
+    // 設定（ロック中）
+    await p.click('[data-action="open-settings"]');
+    await p.waitForSelector('#settings-root');
+    await noDebtWords(p, '#settings-root', `${label}：設定（ロック中）`);
+    await p.click('[data-action="close-sheet"]');
+    await p.waitForFunction(() => !document.getElementById('sheet').open);
+  };
+
+  // 借入・後払い（今の期間に支払う日）・上乗せ・返済の記録・終わった期間の履歴がそろったデータ
+  const d = hData({ borrows: [CAND], sources: [{ id: 'ls-1', name: 'テストキャリア', payDay: 28 }] });
+  d.budget.spends = baseData().budget.spends;
+  d.plan.monthlyExtra = 5000;
+  const c = await newPage();
+  const p = c.page;
+  await openApp(p, d);
+  await lockWith(p, '1234');
+  ok((await p.locator('.vault-lock').count()) === 0 && (await currentTab(p)) === 'month', '（前提）ロックを設定して読み直した。起動は今月');
+  {
+    // 金額は伏せずに出す：その他の固定費 ＝ 借入の返済＋後払い＋上乗せ（数字は budget.js の publicAmounts と照らし合わせる）
+    await tab(p, 'items');
+    const other = flat(await txt(p, '#b-fixed-other'));
+    const a = await p.evaluate(async () => {
+      const b = await import('./js/budget.js');
+      const data = JSON.parse(localStorage.getItem('kanzai-navi:data'));
+      const per = b.periodOf(data.budget.settings, '2026-12-20');
+      const raw = b.periodAmounts(data, per);
+      const pub = b.publicAmounts(raw);
+      return { raw: { fixed: raw.fixed, extra: raw.extra, free: raw.free }, pub: { fixed: pub.fixed, free: pub.free, other: pub.fixedLines.find((l) => l.id === 'auto-other')?.amount } };
+    });
+    ok(a.pub.other > 0 && other.includes(`${a.pub.other.toLocaleString('ja-JP')}円`), `収支の「その他の固定費」：${other}（計算：${a.pub.other}円）`);
+    ok(a.pub.fixed === a.raw.fixed + a.raw.extra && a.pub.free === a.raw.free, `固定費の合計は上乗せを含み（${a.pub.fixed}）、自由に使える額は変わらない（${a.pub.free}）`);
+  }
+  await checkAll(p, 'データあり');
+  await shot('w393-light-finance-items', p, false);
+  // プランは、ロックのまま
+  await tab(p, 'vault');
+  await p.waitForSelector('.vault-lock');
+  ok((await p.locator('[data-vtab]').count()) === 0, '家計を全部見ても、プランはロックのまま');
+  await c.context.close();
+
+  // 空の状態（家計に何も入れていない。借入だけある）
+  const e = hData();
+  e.budget.incomes = [];
+  e.budget.fixed = [];
+  e.budget.spends = [];
+  e.plan.monthlyExtra = 5000;
+  const c2 = await newPage();
+  const p2 = c2.page;
+  await openApp(p2, e, { waitToday: false });
+  await p2.waitForSelector('#app:not([hidden])');
+  await lockWith(p2, '1234');
+  await tab(p2, 'month');
+  await p2.waitForSelector('.empty');
+  ok((await txt(p2, '.empty')).includes('収入と固定費を入れましょう'), '（前提）空の状態の案内が出ている');
+  await noDebtWords(p2, '#view', '空の状態：今月');
+  await tab(p2, 'items');
+  ok((await p2.locator('#b-fixed-other').count()) === 1, '空の状態でも、借入・上乗せの分は「その他の固定費」として収支に入る');
+  await noDebtWords(p2, '#view', '空の状態：収支');
+  for (const t of ['history', 'whatif']) {
+    await tab(p2, t);
+    await noDebtWords(p2, '#view', `空の状態：${t === 'history' ? '履歴' : 'もしも'}`);
+  }
+  await p2.click('[data-action="open-settings"]');
+  await p2.waitForSelector('#settings-root');
+  await noDebtWords(p2, '#settings-root', '空の状態：設定（ロック中）');
+  await c2.context.close();
 }
 
 console.log('\n---- コンソールのエラー・警告 ----');

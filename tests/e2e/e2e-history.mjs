@@ -649,9 +649,10 @@ step('設定：「家計の計算について」');
   await p.click('[data-action="open-settings"]');
   await settingsOpen(p);
   const t = flat(await text('#settings-budget-calc', p));
-  for (const word of ['期間', '自由に使える額', '今日あと', '余り', '履歴', '給料日 〜 次の給料日の前日', '次の期間には繰り越さず', '返済の記録は出費ではない']) {
+  for (const word of ['期間', '自由に使える額', '今日あと', '余り', '履歴', '給料日 〜 次の給料日の前日', '次の期間には繰り越さず', '収入 − 固定費 − 貯金の取り分（']) {
     ok(t.includes(word), `説明に「${word}」がある`);
   }
+  for (const word of ['借', '返済', '完済', '上乗せ', '会社']) ok(!t.includes(word), `説明に「${word}」の文字は出ない（2.0.0）`);
   await p.evaluate(() => document.querySelector('#settings-budget-calc').scrollIntoView());
   ok(await noOverflow(p), '横にはみ出さない');
   await shot('settings-budget-393', p, false);
@@ -1003,9 +1004,9 @@ step('もしも：最初の画面（変更なし）');
   ok((await wiText(p, '#wi-result')).includes('下の「変更を足す」から'), '変更がないときの案内');
   ok((await p.locator('#wi-period').count()) === 0, '変更がなければ、結果の数字は出さない');
   ok((await wiText(p, '.pnav-range')) === '11月1日〜11月30日', '見ている期間：11月1日〜11月30日（期間の移動もできる）');
-  ok((await p.locator('.wi-add .btn').count()) === 4 && (await p.locator('.wi-add .btn:disabled').count()) === 0, '変更を足すボタンが4つ');
+  ok((await p.locator('.wi-add .btn').count()) === 3 && (await p.locator('.wi-add .btn:disabled').count()) === 0, '変更を足すボタンが3つ（借入があっても「返済への上乗せを変える」は出さない）');
   const names = (await p.locator('.wi-add .btn').allInnerTexts()).map((s) => s.trim());
-  ok(names.join('/') === '項目の金額を変える/項目をオフにする/仮の項目を足す/返済への上乗せを変える', `ボタン：${names.join(' / ')}`);
+  ok(names.join('/') === '項目の金額を変える/項目をオフにする/仮の項目を足す', `ボタン：${names.join(' / ')}`);
   ok((await p.locator('button', { hasText: '反映' }).count()) === 0, '「実際に反映する」ボタンは作らない');
   ok((await p.locator('#wi-changes [data-action="b-sub"][data-key="items"]').count()) === 1, '実際に変えたいときは「収支」へ（案内あり）');
   await c.context.close();
@@ -1132,47 +1133,22 @@ step('もしも：マイナスになるときは、赤＋アイコン＋「◯�
   await c.context.close();
 }
 
-step('もしも：返済への上乗せを変える（自由に使える額と、完済時期・利息の変化）');
+step('もしも：借入があっても、返済への上乗せ・返済への影響は出さない（2.0.0）。自由に使える額は上乗せを引いたまま');
 {
-  // 提案画面の結果と照らし合わせる（同じ計算元：上乗せ 5,000円 のとき、20,000円 のとき）
-  const c0 = await newPage();
-  const p0 = c0.page;
-  await openApp(p0, whatifData(), 'month', '#today-card');
-  await tab(p0, 'plan');
-  await p0.waitForSelector('.reco .stat');
-  const planStat = async () => ({ months: flat(await p0.locator('.reco .stat').nth(0).locator('.stat-value').innerText()), interest: flat(await p0.locator('.reco .stat').nth(1).locator('.stat-value').innerText()), when: flat(await p0.locator('.reco .stat').nth(0).locator('.stat-sub').innerText()) });
-  const before = await planStat();
-  await p0.fill('#plan-extra', '20000');
-  await p0.waitForTimeout(150);
-  const after = await planStat();
-  await c0.context.close();
-  ok(before.months !== after.months && before.interest !== after.interest, `提案画面：上乗せ 5,000円 → 完済 ${before.months}・利息 ${before.interest}／20,000円 → 完済 ${after.months}・利息 ${after.interest}`);
-
   const c = await newPage();
   const p = c.page;
   await wiOpenWith(p, whatifData());
   const original = canon(await stored(p));
-  await wiAdd(p, '[data-action="b-wi-extra"]', async () => {
-    ok((await wiText(p, '#we-preview')).includes('今の上乗せ：5,000円'), `今の上乗せ：${await wiText(p, '#we-preview')}`);
-    await p.fill('#we-value', '2万');
+  ok((await p.locator('[data-action="b-wi-extra"]').count()) === 0, '「返済への上乗せを変える」のボタンはない');
+  await wiAdd(p, '[data-action="b-wi-amount"]', async () => {
+    await p.selectOption('#wa-item', 'fixed:fix-1');
+    await p.fill('#wa-amount', '60000');
   });
-  ok((await wiText(p, '#wi-period')) === '−15,000円' && (await wiText(p, '#wi-year')) === '−180,000円', `上乗せ 5,000 → 20,000：この期間 ${await wiText(p, '#wi-period')}・1年 ${await wiText(p, '#wi-year')}`);
-  ok((await wiText(p, '.wi-ba')).includes('142,000円 → 127,000円'), `自由に使える額：${await wiText(p, '.wi-ba')}`);
-  const pm = await wiText(p, '#wi-plan-months');
-  const pi = await wiText(p, '#wi-plan-interest');
-  ok(pm.includes(`${before.months}`) && pm.includes(`→ ${after.months}`) && pm.includes('早まります'), `完済まで：${pm}（提案画面と同じ値）`);
-  ok(pi.startsWith(`${before.interest} → ${after.interest}`) && pi.includes('減ります'), `利息の合計：${pi}（提案画面と同じ値）`);
-  ok((await p.locator('#wi-plan-months svg').count()) === 1 && (await p.locator('#wi-plan-interest svg').count()) === 1, '完済時期・利息の変化にも、矢印のアイコンがつく');
-  ok((await wiText(p, '#wi-result')).includes('返済への上乗せを 5,000円 → 20,000円 にしたとき'), '何を変えたときの比べか、書いてある');
-  ok(flat(await text('.wi-change-text', p)) === '返済への上乗せ：5,000円 → 20,000円', `変更の一覧：${await wiText(p, '.wi-change-text')}`);
-  // 上乗せをもう一度変える → 置き換わる
-  await wiAdd(p, '[data-action="b-wi-extra"]', async () => {
-    await p.fill('#we-value', '0');
-  });
-  ok((await p.locator('.wi-change').count()) === 1 && (await wiText(p, '#wi-period')) === '+5,000円', `上乗せを 0円 に：1件のまま、この期間 ${await wiText(p, '#wi-period')}`);
-  ok((await wiText(p, '#wi-plan-months')).includes('遅くなります') && (await wiText(p, '#wi-plan-interest')).includes('増えます'), '上乗せを減らすと、完済は遅くなり、利息は増える（矢印は上向き）');
-  await shot('whatif-extra-393-light', p);
-  ok(canon(await stored(p)) === original, '実際のデータ（毎月の余剰金 5,000円など）は変わらない');
+  ok((await wiText(p, '.wi-ba')).includes('142,000円 → 152,000円'), `自由に使える額（上乗せ 5,000円 を引いたまま）：${await wiText(p, '.wi-ba')}`);
+  const r = flat(await wiText(p, '#wi-result'));
+  ok((await p.locator('#wi-plan-months, #wi-plan-interest, .wi-plan').count()) === 0, '「返済への影響」（完済時期・利息）は出さない');
+  for (const word of ['借', '返済', '完済', '上乗せ', '会社']) ok(!r.includes(word) && !flat(await wiText(p, '#wi-changes')).includes(word), `結果と変更の一覧に「${word}」の文字は出ない`);
+  ok(canon(await stored(p)) === original, '実際のデータは変わらない');
   await c.context.close();
 }
 
@@ -1207,7 +1183,7 @@ step('もしも：入力のエラー、Enter、項目が足りないとき、空
   await c.context.close();
 }
 {
-  // 出費だけ記録している家計（収入・固定費・借入なし）：金額・オフ・上乗せは足せない。仮の項目だけ足せる
+  // 出費だけ記録している家計（収入・固定費なし）：金額・オフは足せない。仮の項目だけ足せる
   const c = await newPage();
   const p = c.page;
   const d = baseData({ since: '2026-11-01' });
@@ -1215,8 +1191,8 @@ step('もしも：入力のエラー、Enter、項目が足りないとき、空
   d.budget.fixed = [];
   d.budget.spends = [sp('s-1', '2026-11-10', 3000, 'food', 'テスト')];
   await wiOpenWith(p, d);
-  ok((await p.locator('[data-action="b-wi-amount"]:disabled').count()) === 1 && (await p.locator('[data-action="b-wi-off"]:disabled').count()) === 1 && (await p.locator('[data-action="b-wi-extra"]:disabled').count()) === 1, '収入・固定費・借入がないときは、「金額を変える」「オフにする」「上乗せを変える」は押せない');
-  ok((await wiText(p, '#wi-changes')).includes('金額を変えられる収入・固定費が、まだ入っていません') && (await wiText(p, '#wi-changes')).includes('返済中の会社がないので'), '理由を書いてある');
+  ok((await p.locator('[data-action="b-wi-amount"]:disabled').count()) === 1 && (await p.locator('[data-action="b-wi-off"]:disabled').count()) === 1, '収入・固定費がないときは、「金額を変える」「オフにする」は押せない');
+  ok((await wiText(p, '#wi-changes')).includes('金額を変えられる収入・固定費が、まだ入っていません') && !(await wiText(p, '#wi-changes')).includes('会社'), '理由を書いてある（会社の話はしない）');
   await wiAdd(p, '[data-action="b-wi-add"]', async () => {
     await p.click('[data-action="b-seg"][data-v="income"]');
     await p.fill('#wd-name', 'テスト収入');
@@ -1264,11 +1240,12 @@ async function reviewWhatif(label, opts, width) {
   await wiAdd(p, '[data-action="b-wi-off"]', async () => {
     await p.selectOption('#wo-item', 'fixed:fix-4');
   });
-  await wiAdd(p, '[data-action="b-wi-extra"]', async () => {
-    await p.fill('#we-value', '20000');
+  await wiAdd(p, '[data-action="b-wi-add"]', async () => {
+    await p.fill('#wd-name', 'テスト習い事');
+    await p.fill('#wd-amount', '8000');
   });
   ok(await noOverflow(p), `${label}：もしもは横にはみ出さない`);
-  const clipped = await p.evaluate(() => [...document.querySelectorAll('.wi-row, .wi-delta, .wi-ba, .wi-change, .wi-change-text, .wi-plan dd, .wi-plan dt, .wi-add .btn')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
+  const clipped = await p.evaluate(() => [...document.querySelectorAll('.wi-row, .wi-delta, .wi-ba, .wi-change, .wi-change-text, .wi-add .btn')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className));
   ok(clipped.length === 0, `${label}：数字や文字が切れていない${clipped.length ? `（${[...new Set(clipped)].join(',')}）` : ''}`);
   await auditOk(p, `${label}：もしも`);
   await p.evaluate(() => window.scrollTo(0, 0));
