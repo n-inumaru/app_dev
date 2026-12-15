@@ -110,8 +110,8 @@ function remindText(flags, today) {
   const f = flags && flags.date === today ? flags : null;
   if (!f || (!(f.count > 0) && !f.zero)) return { title: '今日の出費を記録した？', body: '押すと記録の画面を開きます' };
   const head = f.count > 0 ? `${f.count}件 記録済み` : '今日は「出費なし」の日';
-  const streak = Number.isInteger(f.streak) && f.streak > 0 ? `・借り直しなし ${f.streak}日連続` : '';
-  return { title: '今日の記録 OK', body: head + streak };
+  // 借り直しの連続日数は出さない（docs/finance-design.md の「6」。古い版が書いた streak が残っていても使わない）
+  return { title: '今日の記録 OK', body: head };
 }
 
 async function showRemind() {

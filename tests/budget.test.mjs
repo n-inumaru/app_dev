@@ -14,6 +14,7 @@ import {
   pendingSnapshots,
   periodAmounts,
   periodOf,
+  publicAmounts,
   savingsOf,
   shiftPeriod,
   spendCategoryLabel,
@@ -26,7 +27,7 @@ import {
 } from '../js/budget.js';
 import { addDays } from '../js/dates.js';
 import { isHoliday } from '../js/holidays.js';
-import { debt, deepFreeze, entry, fixed, income, makeData, NOW, resetIds, scenario, spend } from './fixtures.mjs';
+import { debt, deepFreeze, entry, fixed, income, later, makeData, NOW, resetIds, scenario, spend } from './fixtures.mjs';
 
 const S = (o = {}) => ({ payday: 25, shiftEarly: true, savings: { mode: 'amount', value: 0 }, since: null, ...o });
 const P1 = { start: '2026-11-25', end: '2026-12-24', key: '2026-11-25', days: 30 };
@@ -380,6 +381,88 @@ test('計算しても、元のデータは書き換わらない（書き換え�
   pendingSnapshots(data, '2027-03-01', NOW);
   whatIf(data, [{ type: 'extra', value: 20000 }], P1);
 });
+
+// ---------------- 家計の画面に出す金額（docs/finance-design.md の「5.1」） ----------------
+
+const sumLines = (lines) => lines.reduce((s, l) => s + l.amount, 0);
+
+test('家計の画面の金額：借入の返済・後払い・上乗せを「その他の固定費」1行にまとめる（一覧の最後）。自由に使える額は1円も変わらない', () => {
+  const { data } = scenario();
+  data.borrows = [later({ source: 'テスト後払い', date: '2026-11-30', dueDate: '2026-12-20', amount: 4000 })];
+  data.budget.spends.push(spend({ date: '2026-12-01', amount: 3000 }));
+  const a = periodAmounts(data, P1);
+  // 元の固定費 = 230,000（P1 の通しの手計算）＋ 後払い 4,000（12/20）＝ 234,000。上乗せ 5,000
+  assert.equal(a.fixed, 234000);
+  assert.deepEqual(a.fixedLines.slice(-2).map((l) => [l.kind, l.amount]), [['debt', 10000], ['later', 4000]]);
+  const p = publicAmounts(a);
+  // その他の固定費 = 借入の返済 10,000 ＋ 後払い 4,000 ＋ 上乗せ 5,000 ＝ 19,000
+  assert.deepEqual(p.fixedLines[p.fixedLines.length - 1], { id: 'auto-other', name: 'その他の固定費', kind: 'other', auto: true, amount: 19000 });
+  assert.equal(p.fixedLines.filter((l) => l.kind === 'debt' || l.kind === 'later').length, 0);
+  assert.equal(p.fixed, 239000); // 234,000 ＋ 5,000
+  assert.equal(p.extra, 0);
+  assert.equal(sumLines(p.fixedLines), p.fixed); // 内訳を足すと合計に合う
+  // 自由に使える額・使った額・余りは同じ。収入 − 固定費 − 貯金 ＝ 自由に使える額（上乗せの行がなくても合う）
+  assert.deepEqual([p.income, p.savings, p.free, p.spent, p.leftover, p.freeBeforeExtra], [a.income, a.savings, a.free, a.spent, a.leftover, a.freeBeforeExtra]);
+  assert.equal(p.income - p.fixed - p.savings, p.free);
+  assert.equal(p.free, 621000); // 880,000 − 239,000 − 20,000
+  assert.equal(p.incomeLines, a.incomeLines);
+  // ほかの固定費の行は、並びも中身もそのまま
+  assert.deepEqual(p.fixedLines.slice(0, -1), a.fixedLines.slice(0, -2));
+});
+
+test('家計の画面の金額：今日の目安・履歴（今の期間）の自由に使える額と、まとめたあとの値が一致する', () => {
+  const { data } = scenario();
+  data.budget.spends.push(spend({ date: '2026-12-01', amount: 3000 }), spend({ date: '2026-12-05', amount: 1500 }));
+  const p = publicAmounts(periodAmounts(data, P1));
+  const g = todayGuide(data, '2026-12-05');
+  assert.deepEqual([g.free, g.spent, g.leftover], [p.free, p.spent, p.leftover]);
+  assert.equal(g.todayBudget, Math.floor((p.free - 3000) / 20)); // 12/5〜12/24 の20日
+  const h = historyOf(data, '2026-12-05');
+  assert.deepEqual([h.current.free, h.current.spent, h.current.leftover], [p.free, p.spent, p.leftover]);
+  // 履歴（スナップショット）は fixed・extra を分けたまま持つ（データの形は変えない）
+  const snap = makeSnapshot(data, P1, NOW);
+  assert.deepEqual([snap.fixed, snap.extra, snap.free], [230000, 5000, p.free]);
+});
+
+test('家計の画面の金額：借金の分が0円なら「その他の固定費」の行は出さない', () => {
+  resetIds();
+  // 会社なし・後払いなし（上乗せの値が入っていても、返済中の会社がなければ 0）
+  const none = periodAmounts(makeData({ plan: { monthlyExtra: 5000 }, incomes: [income({ amount: 100000 })], fixed: [fixed({ amount: 30000 })] }), P1);
+  const p = publicAmounts(none);
+  assert.deepEqual(p.fixedLines.map((l) => l.kind), ['monthly']);
+  assert.deepEqual([p.fixed, p.extra, p.free], [30000, 0, 70000]);
+  // 完済した会社だけ
+  assert.equal(publicAmounts(periodAmounts(makeData({ debts: [debt({ balance: 0 })] }), P1)).fixedLines.length, 0);
+  // 何も入っていない
+  const empty = publicAmounts(periodAmounts(makeData(), P1));
+  assert.deepEqual([empty.fixedLines.length, empty.fixed, empty.free], [0, 0, 0]);
+});
+
+test('家計の画面の金額：上乗せだけ・後払いだけでも1行にまとめる', () => {
+  resetIds();
+  // 返済額0円の会社（残高あり）＋上乗せ：借入の返済の行は0円で入るが、まとめた行は上乗せの分だけ
+  const extraOnly = publicAmounts(periodAmounts(makeData({ plan: { monthlyExtra: 3000 }, debts: [debt({ balance: 1000, payment: 0 })] }), P1));
+  assert.deepEqual(extraOnly.fixedLines.map((l) => [l.id, l.amount]), [['auto-other', 3000]]);
+  assert.equal(extraOnly.fixed, 3000);
+  // 後払いだけ（会社なし）
+  const laterOnly = publicAmounts(periodAmounts(makeData({ borrows: [later({ date: '2026-11-25', dueDate: '2026-12-10', amount: 2500 })] }), P1));
+  assert.deepEqual(laterOnly.fixedLines.map((l) => [l.id, l.amount]), [['auto-other', 2500]]);
+  assert.deepEqual([laterOnly.fixed, laterOnly.free], [2500, -2500]);
+});
+
+test('家計の画面の金額：上書きした固定費・単価×回数もそのまま。元の結果は書き換えない', () => {
+  const { data, rent, lunch } = scenario();
+  data.budget.overrides[P1.key] = { fixed: { [rent.id]: 82000 }, uses: { [lunch.id]: 20 } };
+  const a = deepFreeze(periodAmounts(data, P1));
+  const p = publicAmounts(a);
+  assert.equal(p.fixedLines.find((l) => l.id === rent.id).amount, 82000);
+  assert.equal(p.fixedLines.find((l) => l.id === lunch.id).count, 20);
+  // 家賃 82,000 ＋ 保険 120,000 ＋ ジム 9,000 ＋ 昼食 500×20 ＝ 10,000 ＋ 返済 10,000 ＝ 231,000、＋ 上乗せ 5,000
+  assert.equal(p.fixed, 236000);
+  assert.equal(p.free, a.free);
+  assert.equal(a.fixedLines.length, 5); // 家賃・保険・ジム・昼食・借入の返済（元のまま）
+});
+
 
 // ---------------- 4.3 今日の目安 ----------------
 

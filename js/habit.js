@@ -352,13 +352,13 @@ export function recordStatus(data, today, opts = {}) {
 /**
  * サービスワーカーが夜の通知の文を決めるための、小さな状況（設計書 3.7）。金額・名前は入れない。
  * - count＝今日の出費の件数、zero＝今日を「0円の日」にしたか
- * - streak＝借り直しなしの連続日数（数え始めていなければ null）
- * @returns {{date: string, count: number, zero: boolean, streak: number|null}}
+ * （2.0.0 から streak＝借り直しなしの連続日数は入れない。古い版が書いた streak が残っていても、sw.js は使わない）
+ * @returns {{date: string, count: number, zero: boolean}}
  */
 export function flagsOf(data, today) {
   const t = recordStatus(data, today).today;
-  const s = streakOf(data, today);
-  return { date: today, count: t.count, zero: t.zero, streak: s.started ? s.days : null };
+  // 連続日数（streak）は入れない（docs/finance-design.md の「6」。通知から借金だとわからないように）
+  return { date: today, count: t.count, zero: t.zero };
 }
 
 // ---- 3.1 1タップ記録 ----

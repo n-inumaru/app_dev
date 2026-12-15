@@ -5,7 +5,7 @@
  *   購読情報（送り先の URL と鍵）は、ユーザーが設定の画面からコピーして、GitHub の非公開リポジトリの secret に手で貼る。
  *   アプリが自動でどこかへ送ることはしない。
  * - 今日の記録の状況：サービスワーカーは localStorage を読めないので、保存のたびに Cache Storage の kanzai-flags に
- *   {date, count, zero, streak} を書く（金額・名前は入れない。中身は habit.js の flagsOf）。
+ *   {date, count, zero} を書く（金額・名前は入れない。中身は habit.js の flagsOf）。
  *   キャッシュの名前は kanzai-navi- で始めない（sw.js の activate が古い版の kanzai-navi-* を消すため）。
  * - 通知の文は sw.js が、この状況を読んで決める。テスト通知も sw.js に頼む（同じ文になる）。
  */

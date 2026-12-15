@@ -339,6 +339,27 @@ export function periodAmounts(data, period) {
   return { period, income, fixed, savings, extra, freeBeforeExtra, free, spent, leftover: free - spent, incomeLines: inLines, fixedLines: fxLines };
 }
 
+/** 家計側に出す「借金の分をまとめた行」の id と名前（docs/finance-design.md の「5」） */
+export const OTHER_FIXED_ID = 'auto-other';
+export const OTHER_FIXED_NAME = 'その他の固定費';
+
+/**
+ * 家計の画面に出す金額（docs/finance-design.md の「5.1」）。a は periodAmounts の結果。
+ * 借入の返済（kind 'debt'）・後払いの支払い（kind 'later'）・返済への上乗せ（extra）を、名前を伏せた1行
+ * 「その他の固定費」（固定費の一覧の最後）にまとめる。0円のときは行を出さない。
+ * fixed は a.fixed ＋ a.extra、extra は 0。free・spent・leftover など、ほかの値はそのまま（自由に使える額は1円も変わらない）。
+ * a は書き換えない。
+ */
+export function publicAmounts(a) {
+  const hidden = a.fixedLines.filter((l) => l.kind === 'debt' || l.kind === 'later');
+  const amount = sumBy(hidden) + a.extra;
+  const fixedLines = a.fixedLines.filter((l) => l.kind !== 'debt' && l.kind !== 'later');
+  if (amount > 0) {
+    fixedLines.push({ id: OTHER_FIXED_ID, name: OTHER_FIXED_NAME, kind: 'other', auto: true, amount });
+  }
+  return { ...a, fixed: a.fixed + a.extra, extra: 0, fixedLines };
+}
+
 /** 収入・固定費・出費・記録が何もない（「何も入れていないときの案内」を出す） */
 export function isBudgetEmpty(budget) {
   return !budget.incomes.length && !budget.fixed.length && !budget.entries.length && !budget.spends.length;

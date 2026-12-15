@@ -650,8 +650,8 @@ const gm = mk(g);
 await openHome(g, hData());
 ok(await g.evaluate(() => document.querySelector('#view').firstElementChild.id === 'hb-streak'), '連続日数のカードが、ホームの一番上');
 {
-  const f = await waitFlags(g, { date: '2026-12-20', streak: 7 });
-  ok(f.count === 0 && f.zero === false, `開いたとき、通知用の状況（kanzai-flags）に今日の連続日数 7日が入る：${JSON.stringify(f)}`);
+  const f = await waitFlags(g, { date: '2026-12-20' });
+  ok(f.count === 0 && f.zero === false && !('streak' in f), `開いたとき、通知用の状況（kanzai-flags）に連続日数は入らない（2.0.0）：${JSON.stringify(f)}`);
 }
 ok((await streakText(g)) === '借り直しなし 7日連続（最長 7日）', `数え始め 12/14 → 今日 12/20 は7日目：${await streakText(g)}`);
 await g.waitForSelector('#toast.show');
@@ -706,7 +706,7 @@ await gm.sheetClosed();
   ok((await gm.toastText()) === '記録しました', `トースト：${await gm.toastText()}`);
   ok((await streakText(g)) === '今日は借り直しがありました。明日からまた数えます（最長 6日）', `連続は0日になり、責めない言葉：${await streakText(g)}`);
   ok(s.habit.celebrated === 0, 'お祝い済みは0に戻る（また7日続いたら、もう一度祝える）');
-  ok((await waitFlags(g, { streak: 0 })).date === '2026-12-20', '借り直しを記録すると、通知用の状況の連続日数も 0日になる');
+  ok(!('streak' in (await readFlags(g))), '借り直しを記録しても、通知用の状況に連続日数は入らない（2.0.0）');
   ok((await g.locator('.debt', { hasText: 'テストA社' }).innerText()).replace(/\s/g, '').includes('150,000円'), 'ホームのA社の残高が 150,000円');
 }
 await shot('w393-light-home-zero', g);
@@ -1741,7 +1741,7 @@ const K1 = await notifyPage();
   const { p, push } = K1;
   const km = mk(p);
   const f0 = await waitFlags(p, { date: '2026-12-20' });
-  ok(JSON.stringify(f0) === JSON.stringify({ date: '2026-12-20', count: 0, zero: false, streak: 20 }), `開いたときの状況：${JSON.stringify(f0)}（今日の出費0件・0円の日でない・数え始め 12/1 から20日。金額・名前は入らない）`);
+  ok(JSON.stringify(f0) === JSON.stringify({ date: '2026-12-20', count: 0, zero: false }), `開いたときの状況：${JSON.stringify(f0)}（今日の出費0件・0円の日でない。連続日数・金額・名前は入らない）`);
   let nt = await push();
   ok(nt.title === NO_RECORD.title && nt.body === NO_RECORD.body, `記録なし：「${nt.title}」「${nt.body}」`);
   ok(nt.tag === 'kanzai-remind' && nt.data?.url === './?open=spend', `tag は kanzai-remind、押したら ./?open=spend（${nt.tag}・${nt.data?.url}）`);
@@ -1749,11 +1749,11 @@ const K1 = await notifyPage();
   await km.qkBtn('テストコンビニ').click();
   await waitFlags(p, { count: 1 });
   nt = await push();
-  ok(nt.title === '今日の記録 OK' && nt.body === '1件 記録済み・借り直しなし 20日連続', `記録あり：「${nt.title}」「${nt.body}」`);
+  ok(nt.title === '今日の記録 OK' && nt.body === '1件 記録済み', `記録あり：「${nt.title}」「${nt.body}」`);
   await km.qkBtn('テスト飲み物').click();
   await waitFlags(p, { count: 2 });
   nt = await push();
-  ok(nt.body === '2件 記録済み・借り直しなし 20日連続' && nt.count === 1, `2件目：「${nt.body}」。通知は1つ（${nt.count}件）`);
+  ok(nt.body === '2件 記録済み' && nt.count === 1, `2件目：「${nt.body}」。通知は1つ（${nt.count}件）`);
   // 取り消し → 1件。もう1件も消す（シートから）と、記録なしに戻る
   await p.click('#toast .toast-btn');
   await waitFlags(p, { count: 1 });
@@ -1770,22 +1770,22 @@ const K1 = await notifyPage();
   await p.click('#qk-status [data-action="b-zero-today"]');
   await waitFlags(p, { zero: true });
   nt = await push();
-  ok(nt.title === '今日の記録 OK' && nt.body === '今日は「出費なし」の日・借り直しなし 20日連続', `0円の日：「${nt.title}」「${nt.body}」`);
+  ok(nt.title === '今日の記録 OK' && nt.body === '今日は「出費なし」の日', `0円の日：「${nt.title}」「${nt.body}」`);
   await p.click('#toast .toast-btn');
   await waitFlags(p, { zero: false });
   nt = await push();
   ok(nt.title === NO_RECORD.title, '0円の日を取り消すと、また「記録した？」');
-  // 状況が古い（昨日のまま）→ 記録がない扱い。借り直した日（連続0日）・数え始めていないときは、連続の言葉を出さない
+  // 状況が古い（昨日のまま）→ 記録がない扱い。古い版が書いた streak が残っていても、連続の言葉は出さない（2.0.0）
   const put = (f) => p.evaluate(async (f) => (await caches.open('kanzai-flags')).put(new URL('kanzai-flags.json', location.href).href, new Response(JSON.stringify(f))), f);
   await put({ date: '2026-12-19', count: 3, zero: false, streak: 19 });
   nt = await push();
   ok(nt.title === NO_RECORD.title, '状況の日付が昨日なら（今日まだ記録していない）、記録がない扱い');
-  await put({ date: '2026-12-20', count: 2, zero: false, streak: 0 });
+  await put({ date: '2026-12-20', count: 2, zero: false, streak: 20 });
   nt = await push();
-  ok(nt.body === '2件 記録済み', `借り直した日（連続0日）は「${nt.body}」だけ（責めない）`);
+  ok(nt.body === '2件 記録済み', `古い版の状況（streak: 20）が残っていても「${nt.body}」だけ`);
   await put({ date: '2026-12-20', count: 1, zero: false, streak: null });
   nt = await push();
-  ok(nt.body === '1件 記録済み', '数え始めていないときも、連続の言葉は出さない');
+  ok(nt.body === '1件 記録済み', 'streak: null でも同じ');
 }
 
 step('K2 通知を押す：開いている完済ナビは家計の「今月」へ。開いていなければ ./?open=spend で開く');
