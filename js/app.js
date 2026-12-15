@@ -60,7 +60,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const APP_NAME = 'Finance';
 // 下のタブ：家計の4つ（ロックなし）と「プラン」（内部名 vault。借金の画面をまとめて、ここに入るときだけロック）
 const TITLES = { month: '今月', items: '収支', history: '履歴', whatif: 'もしも', vault: 'プラン' };
@@ -2072,12 +2072,22 @@ function onFocusOut(e) {
  * アプリの切り替え画面（最近使ったアプリ）に中身を映さない：プランを開いているときだけ（家計を開いているときは隠さない）。
  * 離れても再ロックはしない（解除はアプリが終了するまで。設計書「2」の5）
  */
+/**
+ * アプリの切り替え画面（最近使ったアプリ）に、プランの中身を映さない（body.covered）。
+ * Android は、visibilitychange（hidden）より先に切り替え画面の絵を撮ることがある（Pixel 9 で、hidden だけでは映った。2026-12-15）。
+ * そのため、ウィンドウがフォーカスを失った時点（blur）でも隠す。通知を引き下ろしたときなども隠れるが、戻れば（focus・visible）見える。
+ */
+function coverVault() {
+  if (lock.isEnabled() && vaultOpen && ui.tab === 'vault') document.body.classList.add('covered');
+}
+
+function uncoverVault() {
+  document.body.classList.remove('covered');
+}
+
 function onVisibility() {
-  if (document.visibilityState === 'hidden') {
-    if (lock.isEnabled() && vaultOpen && ui.tab === 'vault') document.body.classList.add('covered');
-  } else {
-    document.body.classList.remove('covered');
-  }
+  if (document.visibilityState === 'hidden') coverVault();
+  else uncoverVault();
 }
 
 function debounce(fn, ms) {
@@ -2115,6 +2125,11 @@ function init() {
   document.addEventListener('change', onChange);
   document.addEventListener('focusout', onFocusOut);
   document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('blur', coverVault);
+  window.addEventListener('pagehide', coverVault);
+  window.addEventListener('focus', () => {
+    if (document.visibilityState === 'visible') uncoverVault();
+  });
   window.addEventListener(
     'resize',
     debounce(() => {

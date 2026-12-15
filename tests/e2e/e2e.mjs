@@ -318,10 +318,30 @@ ok(await page.evaluate(() => document.body.classList.contains('covered')), 'プ�
 await setVisibility('visible');
 ok(!(await page.evaluate(() => document.body.classList.contains('covered'))), '戻ると、隠すのをやめる');
 ok((await currentVaultTab(page)) === 'plan' && (await page.locator('.vault-lock').count()) === 0, '離れて戻っても、再ロックしない（解除は終了まで）');
+// Android は hidden より先に切り替え画面の絵を撮ることがあるので、フォーカスを失った時点（blur）でも隠す（2.0.1）
+const winEvent = (type) => page.evaluate((t) => window.dispatchEvent(new Event(t)), type);
+const covered = () => page.evaluate(() => document.body.classList.contains('covered'));
+await winEvent('blur');
+ok(await covered(), 'フォーカスを失った時点（blur）で、もう隠す（visibilitychange を待たない）');
+ok(await page.evaluate(() => getComputedStyle(document.getElementById('app')).visibility === 'hidden'), '隠すと、画面の中身（#app）が見えなくなる');
+await winEvent('focus');
+ok(!(await covered()), 'フォーカスが戻ると（focus）、隠すのをやめる');
+await winEvent('blur');
+await setVisibility('hidden');
+await winEvent('focus'); // 見えていない間の focus では、まだ見せない
+ok(await covered(), '見えていない間は、focus が来ても隠したまま');
+await setVisibility('visible');
+ok(!(await covered()), '見えるようになったら、隠すのをやめる');
+await winEvent('pagehide');
+ok(await covered(), 'pagehide でも隠す');
+await setVisibility('visible');
 await tab(page, 'month');
 await setVisibility('hidden');
 ok(!(await page.evaluate(() => document.body.classList.contains('covered'))), '家計を開いているときは、隠さない');
 await setVisibility('visible');
+await winEvent('blur');
+ok(!(await covered()), '家計を開いているときは、blur でも隠さない');
+await winEvent('focus');
 
 step('「ロックする」で、すぐロックに戻す');
 await tab(page, 'vault');
