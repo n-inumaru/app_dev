@@ -5,6 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
+import { tab, currentTab, currentVaultTab, inBudget } from './nav.mjs';
 
 const OUT = process.argv[2] || join(tmpdir(), 'kanzai-e2e', 'extra');
 mkdirSync(OUT, { recursive: true });
@@ -49,6 +50,7 @@ async function addDebt(name, bal, rate, pay) {
 
 await page.goto(BASE);
 await page.waitForSelector('#app:not([hidden])');
+await tab(page, 'home'); // 起動は家計の「今月」。プラン（ロック未設定）のホームへ
 
 step('会社名にHTMLを入れても、文字として表示される');
 const evil = '<b>太</b><img src=x>"&テ';
@@ -57,20 +59,20 @@ console.log('   表示:', await text('.debt-name')); ok((await text('.debt-name'
 ok((await page.locator('.view img').count()) === 0, '画像タグとして解釈されていない');
 
 step('1社だけ・余剰金なし');
-await page.click('[data-tab="plan"]');
+await tab(page, 'plan');
 ok((await text('.reco .card-title')) === '余剰金を入れてみましょう', '提案は「余剰金を入れてみましょう」');
-await page.click('[data-tab="forecast"]');
+await tab(page, 'forecast');
 ok((await page.locator('#chart polyline').count()) === 1, 'グラフは「今のまま」の1本');
 ok((await page.locator('.legend').count()) === 0, '1本なので凡例の箱は出さない');
 ok((await page.locator('[data-action="scenario"]').count()) === 0, '切り替えボタンも出さない');
 
 step('返済額が利息以下の会社');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 await addDebt('テスト高金利社', '1000000', '18', '15000');
 ok((await text('.debt:nth-of-type(2) .warn')).includes('このままでは残高が減りません'), 'カードに警告が出る');
 ok((await text('.summary .warn')).includes('完済できない会社があります'), 'まとめにも警告が出る');
 await page.screenshot({ path: `${OUT}/a-stuck-360.png`, fullPage: true });
-await page.click('[data-tab="plan"]');
+await tab(page, 'plan');
 await page.fill('#plan-extra', '30000');
 await page.waitForTimeout(100);
 ok((await text('.reco .card-title')).includes('に返す'), '余剰金を入れると、完済できる計画が出る');
@@ -81,14 +83,14 @@ await page.fill('#plan-lump', '2000000');
 await page.waitForTimeout(100);
 ok((await text('#plan-result')).includes('全社を完済しても'), '余る額を知らせる');
 ok((await text('#plan-result')).includes('一括の余剰金で、全社を完済できます'), '一括で全部返せると知らせる');
-await page.click('[data-tab="forecast"]');
+await tab(page, 'forecast');
 await page.waitForSelector('#chart svg');
 ok(true, '予測の画面も表示できる（0か月で完済）');
-await page.click('[data-tab="plan"]');
+await tab(page, 'plan');
 await page.fill('#plan-lump', '');
 await page.fill('#plan-extra', '');
 
-step('アプリから離れて1分たつと、もう一度ロック');
+step('アプリから離れても、再ロックしない（解除はアプリの終了まで）');
 await page.evaluate(() => {
   const real = Date.now.bind(Date);
   window.__shift = 0;
@@ -127,7 +129,7 @@ await page.evaluate(() => {
   window.__shift = 20000;
   window.__setVis('visible');
 });
-ok(await page.locator('#lock').isHidden(), '20秒で戻ったときはロックしない');
+ok((await page.locator('.vault-lock').count()) === 0, '20秒で戻ったときはロックしない');
 ok(!(await page.evaluate(() => document.body.classList.contains('covered'))), '戻ったら中身をまた見せる');
 
 await page.evaluate(() => {
@@ -136,11 +138,17 @@ await page.evaluate(() => {
   window.__shift = 61000;
   window.__setVis('visible');
 });
-await page.waitForSelector('#lock:not([hidden])');
-ok(true, '61秒たって戻ると、ロック画面になる');
-for (const d of '2580') await page.click(`#lock [data-key="${d}"]`);
+await page.waitForTimeout(300);
+ok((await page.locator('.vault-lock').count()) === 0 && (await currentVaultTab(page)) === 'plan', '61秒たって戻っても、ロックしない（1分で再ロックはやめた）');
+await page.reload(); // 読み直し（終了・更新と同じ）で、解除はなくなる
 await page.waitForSelector('#app:not([hidden])');
-ok(true, 'パスコードで解除');
+ok((await currentTab(page)) === 'month', '読み直すと、家計の「今月」から始まる');
+await tab(page, 'vault');
+await page.waitForSelector('.vault-lock');
+ok(true, '読み直したあとは、プランを押すとロックの欄になる');
+for (const d of '2580') await page.click(`.vault-lock [data-key="${d}"]`);
+await page.waitForSelector('[data-vtab]');
+ok((await currentVaultTab(page)) === 'plan', 'パスコードで開くと、最後の小タブ（提案）');
 
 step('パスコードを変える・ロックをやめる');
 await page.click('[data-action="open-settings"]');
@@ -167,7 +175,7 @@ await page.click('[data-action="close-sheet"]');
 await sheetClosed();
 
 step('会社の削除');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 await page.click('.debt:nth-of-type(2) [data-action="edit-debt"]');
 await page.click('[data-action="delete-debt"]');
 await answer(true);

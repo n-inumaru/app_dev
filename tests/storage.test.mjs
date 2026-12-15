@@ -1,7 +1,7 @@
 // 保存データの検証（sanitize）とバックアップのテスト。実行：npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BACKUP_FORMAT, BUDGET_LIMITS, HABIT_LIMITS, cascadeDeleteBonus, cascadeDeleteBorrow, cascadeDeleteDebt, cascadeDeleteRecord, countDebtLinks, emptyBudget, emptyData, emptyHabit, initialLaterSources, initialQuick, loadData, makeBackup, readBackup, saveData, sanitizeBudget, sanitizeData, sanitizeHabit } from '../js/storage.js';
+import { BACKUP_FORMAT, BUDGET_LIMITS, BUDGET_TABS, VAULT_TABS, migrateTabPrefs, HABIT_LIMITS, cascadeDeleteBonus, cascadeDeleteBorrow, cascadeDeleteDebt, cascadeDeleteRecord, countDebtLinks, emptyBudget, emptyData, emptyHabit, initialLaterSources, initialQuick, loadData, makeBackup, readBackup, saveData, sanitizeBudget, sanitizeData, sanitizeHabit } from '../js/storage.js';
 import { FIXED_CATEGORIES, SPEND_CATEGORIES } from '../js/budget.js';
 import { bonusRecord, debt, deepFreeze, entry, fixed, income, later, loan, NOW, resetIds, scenario, spend } from './fixtures.mjs';
 
@@ -384,10 +384,10 @@ test('バックアップ：format の数字がないファイルも読める（�
 
 test('バックアップ：新しい format（4以上）・別のアプリ・壊れたファイルは、わかる言葉のエラーにする', () => {
   assert.throws(() => readBackup(JSON.stringify({ app: 'kanzai-navi', format: 4, data: {} })), /新しいバージョン/);
-  assert.throws(() => readBackup(JSON.stringify({ app: 'other', format: 2, data: {} })), /完済ナビのバックアップファイルではありません/);
-  assert.throws(() => readBackup(JSON.stringify({ app: 'kanzai-navi', format: 2 })), /完済ナビのバックアップファイルではありません/);
+  assert.throws(() => readBackup(JSON.stringify({ app: 'other', format: 2, data: {} })), /Finance のバックアップファイルではありません/);
+  assert.throws(() => readBackup(JSON.stringify({ app: 'kanzai-navi', format: 2 })), /Finance のバックアップファイルではありません/);
   assert.throws(() => readBackup('これはJSONではない'), /読み取れませんでした/);
-  assert.throws(() => readBackup('null'), /完済ナビのバックアップファイルではありません/);
+  assert.throws(() => readBackup('null'), /Finance のバックアップファイルではありません/);
 });
 
 test('バックアップ：format 2 でも、家計が壊れていれば直して読む（止まらない）', () => {
@@ -816,4 +816,53 @@ test('削除の連動：借り直しなどが無い古い形のデータでも�
   assert.deepEqual(cascadeDeleteDebt(old, 'dX'), { records: 0, borrows: 0, allocations: 0 });
   assert.equal(cascadeDeleteBorrow({ debts: [], records: [] }, 'x'), false);
   assert.equal(cascadeDeleteBonus({ debts: [], records: [] }, 'x'), false);
+});
+
+// ---------------- 最後に開いていたタブの読み替え（2.0.0。設計書 finance-design.md の「8」） ----------------
+
+test('タブの読み替え：古い tab が budget なら、budget-tab の値が tab になり、budget-tab は消える', () => {
+  withFakeStorage((store) => {
+    store.set('kanzai-navi:tab', 'budget');
+    store.set('kanzai-navi:budget-tab', 'history');
+    assert.deepEqual(migrateTabPrefs(), { tab: 'history', vaultTab: 'home' });
+    assert.equal(store.get('kanzai-navi:tab'), 'history');
+    assert.equal(store.has('kanzai-navi:budget-tab'), false);
+  });
+});
+
+test('タブの読み替え：古い tab が budget で budget-tab がないときは、今月', () => {
+  withFakeStorage((store) => {
+    store.set('kanzai-navi:tab', 'budget');
+    assert.deepEqual(migrateTabPrefs(), { tab: 'month', vaultTab: 'home' });
+    assert.equal(store.get('kanzai-navi:tab'), 'month');
+  });
+});
+
+test('タブの読み替え：古い tab がプランの画面なら、vault-tab に移して tab は今月', () => {
+  withFakeStorage((store) => {
+    for (const old of VAULT_TABS) {
+      store.clear();
+      store.set('kanzai-navi:tab', old);
+      store.set('kanzai-navi:budget-tab', 'items');
+      assert.deepEqual(migrateTabPrefs(), { tab: 'month', vaultTab: old });
+      assert.equal(store.get('kanzai-navi:tab'), 'month');
+      assert.equal(store.get('kanzai-navi:vault-tab'), old);
+      assert.equal(store.has('kanzai-navi:budget-tab'), false);
+    }
+  });
+});
+
+test('タブの読み替え：何もないときは今月とホーム。2回呼んでも同じ。読めない値は使わない', () => {
+  withFakeStorage((store) => {
+    assert.deepEqual(migrateTabPrefs(), { tab: 'month', vaultTab: 'home' });
+    assert.equal(store.size, 0, '何もないときは保存しない');
+    store.set('kanzai-navi:tab', 'whatif');
+    store.set('kanzai-navi:vault-tab', 'records');
+    assert.deepEqual(migrateTabPrefs(), { tab: 'whatif', vaultTab: 'records' });
+    assert.deepEqual(migrateTabPrefs(), { tab: 'whatif', vaultTab: 'records' });
+    store.set('kanzai-navi:tab', 'vault'); // プランは起動時に開かない
+    store.set('kanzai-navi:vault-tab', 'xxx');
+    assert.deepEqual(migrateTabPrefs(), { tab: 'month', vaultTab: 'home' });
+    assert.ok(BUDGET_TABS.length === 4 && VAULT_TABS.length === 4);
+  });
 });

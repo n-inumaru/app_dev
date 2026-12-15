@@ -126,7 +126,7 @@ async function showRemind() {
   });
 }
 
-/** 通知を押したとき：開いている完済ナビがあればそこに移って家計の「今月」へ、なければ ./?open=spend で開く */
+/** 通知を押したとき：開いているアプリがあればそこに移って家計の「今月」へ、なければ ./?open=spend で開く */
 async function openFromNotification(notification) {
   const url = new URL(notification?.data?.url || OPEN_URL, self.registration.scope).href;
   const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

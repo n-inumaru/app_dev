@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
+import { tab, currentTab, currentVaultTab, inBudget } from './nav.mjs';
 
 const OUT = process.argv[2] || join(tmpdir(), 'kanzai-e2e', 'habit');
 mkdirSync(OUT, { recursive: true });
@@ -120,7 +121,12 @@ function baseData({ quick = QUICK, spends } = {}) {
   };
 }
 
-async function openApp(p, data, { tab = 'budget', sub = 'month', url = BASE, waitToday = true } = {}) {
+/**
+ * 保存データを入れて開く。tab・sub は 1.x の形で保存する（起動時に 2.0.0 の形へ読み替えられる。その読み替えも、ここで毎回通る）。
+ * tab がプランの小タブ（home など）なら、起動（家計の「今月」）のあと、プラン（ロック未設定）のその小タブへ入る（enter: false で入らない）
+ */
+async function openApp(p, data, { tab: startTab = 'budget', sub = 'month', url = BASE, waitToday = true, enter = !url.includes('?') } = {}) {
+  const tab0 = startTab;
   await p.addInitScript(
     ({ key, json, tab, sub }) => {
       if (localStorage.getItem(key)) return;
@@ -128,9 +134,14 @@ async function openApp(p, data, { tab = 'budget', sub = 'month', url = BASE, wai
       localStorage.setItem('kanzai-navi:tab', tab);
       localStorage.setItem('kanzai-navi:budget-tab', sub);
     },
-    { key: DATA_KEY, json: JSON.stringify(data), tab, sub },
+    { key: DATA_KEY, json: JSON.stringify(data), tab: tab0, sub },
   );
   await p.goto(url);
+  if (enter && ['home', 'plan', 'forecast', 'records'].includes(tab0)) {
+    await p.waitForSelector('#app:not([hidden])');
+    await tab(p, tab0);
+    return;
+  }
   if (waitToday) {
     await p.waitForSelector('#app:not([hidden])');
     await p.waitForSelector('#today-card');
@@ -524,23 +535,36 @@ step('manifest の shortcuts：「出費を記録」（./?open=spend）。id は
   await c.context.close();
 }
 
-step('?open=spend：ロックなし → 家計の「今月」が開く（最後に開いていたのが、ホームや履歴でも）');
+step('?open=spend：家計の「今月」が開く（最後に開いていたのが、プランのホームや履歴でも）');
 {
   const c = await newPage();
   const p = c.page;
-  await openApp(p, baseData(), { tab: 'home', sub: 'history', url: `${BASE}?open=spend` });
-  ok((await p.locator('.tabbar [data-tab="budget"][aria-current="page"]').count()) === 1, '家計のタブが開く');
-  ok((await p.locator('.subtabs [data-key="month"][aria-pressed="true"]').count()) === 1, '小タブは「今月」');
+  await openApp(p, baseData(), { tab: 'budget', sub: 'history', url: `${BASE}?open=spend` });
+  ok((await currentTab(p)) === 'month', '「今月」のタブが開く');
   ok((await p.evaluate(() => location.search)) === '', 'URL の ?open=spend は消える（読み込み直しで開き直さない）');
   ok((await p.locator('.qk-btn').count()) === 4, '1タップのボタンが見える');
-  await p.click('.tabbar [data-tab="home"]');
+  await tab(p, 'history');
+  await tab(p, 'home');
   await p.reload();
   await p.waitForSelector('#app:not([hidden])');
-  ok((await p.locator('.tabbar [data-tab="home"][aria-current="page"]').count()) === 1, '読み込み直すと、普通の起動（最後に開いていたホーム）に戻る');
+  ok((await currentTab(p)) === 'history', '読み込み直すと、普通の起動（最後に開いていた家計のタブ＝履歴。プランは起動時に開かない）');
   await c.context.close();
 }
 
-step('?open=spend：ロックあり → パスコードを解除したあとに、家計の「今月」が開く');
+step('1.x の保存の読み替え：最後がホームなら、起動は「今月」で、プランの小タブはホーム');
+{
+  const c = await newPage();
+  const p = c.page;
+  await openApp(p, baseData(), { tab: 'forecast', sub: 'items', enter: false });
+  ok((await currentTab(p)) === 'month', '起動は「今月」');
+  const prefs = await p.evaluate(() => ['tab', 'vault-tab', 'budget-tab'].map((k) => localStorage.getItem(`kanzai-navi:${k}`)).join('/'));
+  ok(prefs === 'month/forecast/', `tab=month・vault-tab=forecast・budget-tab は消える（${prefs}）`);
+  await tab(p, 'vault');
+  ok((await currentVaultTab(p)) === 'forecast', 'プランを押すと、予測が開く');
+  await c.context.close();
+}
+
+step('?open=spend：ロックあり → ロックを待たずに、すぐ家計の「今月」が開く');
 {
   const c = await newPage();
   const p = c.page;
@@ -556,15 +580,17 @@ step('?open=spend：ロックあり → パスコードを解除したあとに�
   await p.waitForFunction(() => document.getElementById('modal').open);
   await x.answer(false); // 指紋・顔認証は使わない
   await p.goto(`${BASE}?open=spend`);
-  await p.waitForSelector('#lock:not([hidden])');
-  ok(await p.locator('#app').isHidden(), 'ロック画面が出る（中身は見えない）');
-  ok((await p.locator('#today-card').count()) === 0, 'ロック中は、今月の中身が描かれていない');
-  ok((await p.evaluate(() => location.search)) === '', 'ロック中に、URL の ?open=spend は消える');
-  await x.typePin('#lock', '1234');
   await p.waitForSelector('#app:not([hidden])');
   await p.waitForSelector('#today-card');
-  ok((await p.locator('.tabbar [data-tab="budget"][aria-current="page"]').count()) === 1 && (await p.locator('.subtabs [data-key="month"][aria-pressed="true"]').count()) === 1, '解除したあと、家計の「今月」が開く');
+  ok((await currentTab(p)) === 'month' && (await p.locator('.vault-lock').count()) === 0, 'ロックの欄は出ず、すぐ「今月」が開く');
+  ok((await p.evaluate(() => location.search)) === '', 'URL の ?open=spend は消える');
   ok((await p.locator('.qk-btn').count()) === 4, '1タップのボタンが見える');
+  await tab(p, 'vault');
+  await p.waitForSelector('.vault-lock');
+  ok(true, 'プランはロックの欄になる');
+  await x.typePin('.vault-lock', '1234');
+  await p.waitForSelector('[data-vtab]');
+  ok((await currentVaultTab(p)) === 'home', 'パスコードで開くと、プランのホーム');
   await c.context.close();
 }
 
@@ -640,6 +666,8 @@ const hero = (p) => p.locator('.card.summary .hero-value').first().innerText().t
 async function openHome(p, data) {
   await openApp(p, data, { tab: 'home', waitToday: false });
   await p.waitForSelector('#app:not([hidden])');
+  await tab(p, 'home'); // 起動は家計の「今月」。プラン（ロック未設定）のホームへ
+  await p.waitForSelector('[data-vtab="home"][aria-pressed="true"]');
   await p.waitForSelector('.view .card');
 }
 
@@ -648,7 +676,7 @@ const G1 = await newPage();
 const g = G1.page;
 const gm = mk(g);
 await openHome(g, hData());
-ok(await g.evaluate(() => document.querySelector('#view').firstElementChild.id === 'hb-streak'), '連続日数のカードが、ホームの一番上');
+ok(await g.evaluate(() => document.querySelector('#view .subtabs').nextElementSibling.id === 'hb-streak'), '連続日数のカードが、ホームの一番上');
 {
   const f = await waitFlags(g, { date: '2026-12-20' });
   ok(f.count === 0 && f.zero === false && !('streak' in f), `開いたとき、通知用の状況（kanzai-flags）に連続日数は入らない（2.0.0）：${JSON.stringify(f)}`);
@@ -658,6 +686,8 @@ await g.waitForSelector('#toast.show');
 ok((await gm.toastText()).includes('7日連続') && (await gm.toastText()).includes('おめでとう'), `節目（7日）のお祝いのトースト：${flat(await gm.toastText())}`);
 ok((await gm.stored()).habit.celebrated === 7, 'お祝いした節目（7）が保存された');
 await g.reload();
+await g.waitForSelector('#app:not([hidden])');
+await tab(g, 'home');
 await g.waitForSelector('#hb-streak');
 await g.waitForTimeout(900);
 ok((await g.locator('#toast.show').count()) === 0, 'もう一度開いても、お祝いは出ない（1回だけ）');
@@ -712,7 +742,7 @@ await gm.sheetClosed();
 await shot('w393-light-home-zero', g);
 
 step('G1 記録のタブ：返済と同じ時系列に、赤＋「＋」＋「借入」の文字で並ぶ');
-await g.click('.tabbar [data-tab="records"]');
+await tab(g, 'records');
 {
   const order = await g.locator('.rec').evaluateAll((els) => els.map((e) => e.classList.contains('hb-rec')));
   ok(order.length === 2 && order[0] === true && order[1] === false, '12/20 の借入が、12/18 の返済より上に並ぶ（同じ時系列）');
@@ -753,7 +783,7 @@ await gm.sheetClosed();
   ok(b.balance === 30000 && b.startBalance === 50000 && b.closedAt === null, 'B社：残高 30,000円・登録時の残高 50,000円のまま（超えていないので上げない）・解約の印なし');
   ok(s.borrows.length === 2, '借り直しは2件');
 }
-await g.click('.tabbar [data-tab="home"]');
+await tab(g, 'home');
 ok((await g.locator('.debt.is-done', { hasText: 'テストB社' }).count()) === 0 && (await g.locator('.debt', { hasText: 'テストB社' }).locator('.debt-balance').innerText()).replace(/\s/g, '') === '30,000円', 'ホームのB社は「完済」の表示ではなく、返済中（残高 30,000円）');
 ok((await g.locator('.debt', { hasText: 'テストB社' }).locator('[data-action="add-record"]').count()) === 1, 'B社に「返済を記録」ボタンが出る');
 
@@ -786,7 +816,7 @@ await gm.answer(false);
 ok((await gm.stored()).borrows.length === 2, 'やめると、借り直しはそのまま');
 
 step('G1 記録の削除で元に戻る（借入の削除で、残高を戻す）');
-await g.click('.tabbar [data-tab="records"]');
+await tab(g, 'records');
 await g.locator('.hb-rec', { hasText: 'テストB社' }).locator('[data-action="h-borrow-delete"]').click();
 await g.waitForFunction(() => document.getElementById('modal').open);
 {
@@ -806,7 +836,7 @@ await gm.answer(true);
 {
   const s = await gm.stored();
   ok(s.debts.find((d) => d.id === 'd-a').balance === 100000 && s.borrows.length === 0, 'A社の借入を削除：残高 100,000円に戻り、記録は0件');
-  await g.click('.tabbar [data-tab="home"]');
+  await tab(g, 'home');
   ok((await streakText(g)) === '借り直しなし 7日連続（最長 7日）', `全部消すと、連続も 7日に戻る：${await streakText(g)}`);
   await g.waitForFunction(() => document.getElementById('toast').classList.contains('show') && document.getElementById('toast').textContent.includes('おめでとう'));
   ok(true, '7日に戻ったので、お祝いがもう一度出る（一度リセットしたため）');
@@ -873,7 +903,7 @@ await openApp(g3, hData({ sources: SRC }));
 ok((await hero(g3)) === '170,000円', '今の期間（12/15〜1/14）の自由に使える額：170,000円（25万 − 7万 − 1万）');
 ok(await g3.evaluate(() => document.querySelector('#today-card').firstElementChild.id === 'hb-streak'), '今日のカードの一番上に連続日数の1行');
 ok((await streakText(g3)) === '借り直しなし 7日連続（最長 7日）', `今日のカード：${await streakText(g3)}`);
-await g3.click('.tabbar [data-tab="records"]');
+await tab(g3, 'records');
 await g3.click('.hb-add');
 await m3.sheetOpen();
 await g3.click('[data-action="h-borrow-kind"][data-v="later"]');
@@ -918,7 +948,7 @@ await m3.sheetClosed();
   const row = flat(await g3.locator('.hb-rec').innerText());
   ok(row.includes('後払い') && row.includes('＋20,000円') && row.includes('テスト後払いA') && row.includes('支払う日 1月20日') && row.includes('テストの買い物'), `記録の一覧：${row}`);
 }
-await g3.click('.tabbar [data-tab="budget"]');
+await tab(g3, 'budget');
 ok((await hero(g3)) === '170,000円', '今の期間は、変わらない（170,000円。支払う日は次の期間）');
 ok((await streakText(g3)) === '今日は借り直しがありました。明日からまた数えます（最長 6日）', '今日のカードの1行も、0日の言葉');
 await g3.click('[data-action="b-next"]');
@@ -932,15 +962,15 @@ await g3.click('details.breakdown summary');
   ok(h.height >= 44, `タップできる行は44px以上（${Math.round(h.height)}px）`);
 }
 await g3.click('.hb-bl-link');
-ok((await g3.locator('.tabbar [data-tab="records"][aria-current="page"]').count()) === 1 && (await g3.locator('.hb-rec').count()) === 1, '内訳の行をタップすると、記録のタブへ');
-await g3.click('.tabbar [data-tab="budget"]');
-await g3.click('[data-action="b-sub"][data-key="items"]');
+ok((await g3.locator('[data-vtab="records"][aria-pressed="true"]').count()) === 1 && (await g3.locator('.hb-rec').count()) === 1, '内訳の行をタップすると、記録のタブへ');
+await tab(g3, 'budget');
+await tab(g3, 'items');
 {
   const row = flat(await g3.locator('.brow', { hasText: '後払いの支払い（自動）' }).innerText());
   ok(row.includes('1件') && row.includes('20,000円'), `収支の固定費に自動の1行：${row}`);
   ok((await txt(g3, '#b-totals')).includes('自由に使える額 150,000円'), '収支の合計：自由に使える額 150,000円（次の期間）');
   await g3.click('.brow:has-text("後払いの支払い（自動）")');
-  ok((await g3.locator('.tabbar [data-tab="records"][aria-current="page"]').count()) === 1, '収支の行をタップしても、記録のタブへ');
+  ok((await g3.locator('[data-vtab="records"][aria-pressed="true"]').count()) === 1, '収支の行をタップしても、記録のタブへ');
 }
 step('G3 後払いの編集と削除：自由に使える額が連動して変わり、削除で元に戻る');
 await g3.locator('.hb-rec [data-action="h-borrow-edit"]').click();
@@ -951,20 +981,20 @@ await g3.fill('#hb-amount', '3万');
 await submitSheet(g3);
 await m3.sheetClosed();
 ok((await m3.stored()).borrows[0].amount === 30000, '金額を直した（確認ダイアログは出ない）');
-await g3.click('.tabbar [data-tab="budget"]');
-await g3.click('[data-action="b-sub"][data-key="month"]');
+await tab(g3, 'budget');
+await tab(g3, 'month');
 ok((await hero(g3)) === '140,000円', '次の期間の自由に使える額：140,000円（17万 − 3万）');
-await g3.click('.tabbar [data-tab="records"]');
+await tab(g3, 'records');
 await g3.locator('.hb-rec [data-action="h-borrow-delete"]').click();
 await g3.waitForFunction(() => document.getElementById('modal').open);
 ok(!(await modalText(g3)).includes('に戻ります。'), '後払いの削除では、残高は戻さない（会社がないので）');
 await m3.answer(true);
-await g3.click('.tabbar [data-tab="budget"]');
+await tab(g3, 'budget');
 ok((await hero(g3)) === '170,000円' && (await m3.stored()).borrows.length === 0, '削除すると、次の期間も 170,000円に戻る');
 
 step('G3 確定した期間の支払う日：自由に使える額は変わらない（履歴は作り直さない）');
 await g3.click('[data-action="b-now"]');
-await g3.click('.tabbar [data-tab="records"]');
+await tab(g3, 'records');
 await g3.click('.hb-add');
 await m3.sheetOpen();
 await g3.click('[data-action="h-borrow-kind"][data-v="later"]');
@@ -1087,12 +1117,12 @@ async function reviewHb(label, opts, width, zero) {
   ok((await small('.hb-streak .btn')).length === 0, `${label}：「借り直しを記録」は44px以上`);
   await shot(`${label}-home`, p);
   // 家計「今月」の今日のカード
-  await p.click('.tabbar [data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('#today-card');
   ok(await noOverflow(p) && (await clipped('.hb-streak-line, .hb-streak-text')).length === 0, `${label}：今月の今日のカードの連続日数：はみ出し・切れなし`);
   await shot(`${label}-month`, p, false);
   // 記録タブ
-  await p.click('.tabbar [data-tab="records"]');
+  await tab(p, 'records');
   ok(await noOverflow(p), `${label}：記録タブは横にはみ出さない`);
   {
     const cl = await clipped('.hb-rec, .hb-rec .rec-main, .hb-rec .rec-name, .hb-rec .rec-sub');
@@ -1207,7 +1237,7 @@ const payoffYM = (months) => {
 };
 const nf = (n) => n.toLocaleString('en-US');
 const budgetFree = async (p) => {
-  await p.click('.tabbar [data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('#today-card');
   return hero(p);
 };
@@ -1222,9 +1252,9 @@ const im = mk(ip);
 await openApp(ip, iData(), { tab: 'plan', waitToday: false });
 await ip.waitForSelector('#hb-bonus-entry');
 ok((await txt(ip, '#hb-bonus-entry')).includes('返す順番：おすすめ') && !(await ip.locator('[data-action="h-bonus-open"]').isDisabled()), '提案画面の上に入口。返済中の会社があるので押せる。「返す順番：おすすめ」');
-ok(await ip.evaluate(() => document.querySelector('#view').firstElementChild.id === 'hb-bonus-entry'), '入口は提案画面の一番上');
+ok(await ip.evaluate(() => document.querySelector('#view .subtabs').nextElementSibling.id === 'hb-bonus-entry'), '入口は提案画面の一番上');
 ok((await budgetFree(ip)) === '139,000円', '今の期間の自由に使える額：139,000円（後払い2万が12/28払いで入っている）');
-await ip.click('.tabbar [data-tab="plan"]');
+await tab(ip, 'plan');
 await ip.click('[data-action="h-bonus-open"]');
 await im.sheetOpen();
 ok(await ip.evaluate(() => !document.activeElement || !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)), '入力欄にカーソルが入っていない');
@@ -1284,12 +1314,12 @@ await im.sheetClosed();
 ok((await budgetFree(ip)) === '159,000円', '取り分けた後払いが家計の固定費から消えて、自由に使える額は 159,000円');
 
 step('I2 ホームの「ボーナスの返済計画」：「返した」で返済の記録 → 残高 → 完済のお祝い → 完了');
-await ip.click('.tabbar [data-tab="home"]');
+await tab(ip, 'home');
 await ip.waitForSelector('#hb-bonus-plan');
-ok(await ip.evaluate(() => [...document.querySelector('#view').children].slice(0, 3).map((e) => e.id).join() === 'hb-streak,hb-bonus-plan,hb-close'), 'ホームの並び：連続日数 → ボーナスの返済計画 → 解約の手続き');
+ok(await ip.evaluate(() => [...document.querySelector('#view').children].slice(1, 4).map((e) => e.id).join() === 'hb-streak,hb-bonus-plan,hb-close'), 'ホームの並び（小タブの下）：連続日数 → ボーナスの返済計画 → 解約の手続き');
 ok((await ip.locator('.hb-bn-prow').count()) === 3 && (await txt(ip, '#hb-bonus-plan')).includes('あと 3社'), '計画の行は3社。「あと 3社」');
 // 計画は1つずつ：新しいボーナスを入れるとき、前の計画の残りを足せる
-await ip.click('.tabbar [data-tab="plan"]');
+await tab(ip, 'plan');
 await ip.click('[data-action="h-bonus-open"]');
 await im.sheetOpen();
 ok((await txt(ip, '.hb-bn-carry')).includes('3社') && (await txt(ip, '.hb-bn-carry')).includes('170,000円') && (await ip.locator('#bn-carry').isChecked()), '計画が残っているので「前の計画の残り（3社・170,000円）を足す」が出る（初めからチェック）');
@@ -1298,7 +1328,7 @@ ok((await txt(ip, '#bn-avail')).includes('270,000円'), '足すと、返済に�
 await ip.click('#sheet [data-action="close-sheet"]');
 await im.sheetClosed();
 ok((await im.stored()).bonuses.length === 1, 'シートを閉じただけでは何も変わらない');
-await ip.click('.tabbar [data-tab="home"]');
+await tab(ip, 'home');
 // Q を返した
 await ip.locator('.hb-bn-prow', { hasText: 'テストQ社' }).locator('[data-action="h-bonus-paid"]').click();
 await im.sheetOpen();
@@ -1347,6 +1377,8 @@ await shot('w393-light-bonus-done', ip);
 // 次の日からは、カードは出ない。設定の「ボーナスの記録」に残る
 await I1.context.clock.setFixedTime(new Date('2026-12-21T10:00:00+09:00'));
 await ip.reload();
+await ip.waitForSelector('#app:not([hidden])');
+await tab(ip, 'home'); // 起動は家計の「今月」
 await ip.waitForSelector('.view .card');
 ok((await ip.locator('#hb-bonus-plan').count()) === 0, '次の日は、計画カードは出ない');
 await ip.click('[data-action="open-settings"]');
@@ -1360,6 +1392,8 @@ await I1.context.clock.setFixedTime(NOW);
 
 step('I3 解約の手続き：カード・解約した・あとで（7日後にまた出る）・借入の選択肢・取り消し');
 await ip.reload();
+await ip.waitForSelector('#app:not([hidden])');
+await tab(ip, 'home'); // 起動は家計の「今月」
 await ip.waitForSelector('#hb-close');
 ok((await closeItems(ip)).join('/') === 'テストP社/テストQ社/テストS社', `解約の手続きカード（完済して、まだ解約していない会社。解約済みのT社は出ない）：${(await closeItems(ip)).join('/')}`);
 {
@@ -1370,12 +1404,12 @@ ok((await closeItems(ip)).join('/') === 'テストP社/テストQ社/テストS�
   await shot('w393-light-close-card', ip);
 }
 // 借入の選択肢：S社はまだ「完済済み」として出る
-await ip.click('.tabbar [data-tab="records"]');
+await tab(ip, 'records');
 await ip.click('.hb-add');
 await im.sheetOpen();
 ok((await ip.locator('#hb-debt option').allInnerTexts()).map(flat).some((t) => t.startsWith('テストS社')), '解約前は、S社も借入の選択肢に出る');
 await ip.click('#sheet [data-action="close-sheet"]');
-await ip.click('.tabbar [data-tab="home"]');
+await tab(ip, 'home');
 await ip.locator('#hb-close .hb-cl-item', { hasText: 'テストS社' }).locator('[data-action="h-close-open"]').click();
 await im.sheetOpen();
 ok((await ip.inputValue('#hc-date')) === '2026-12-20', '解約した日の初期値は今日');
@@ -1384,7 +1418,7 @@ await im.sheetClosed();
 ok((await im.stored()).debts.find((d) => d.id === 'd-s').closedAt === '2026-12-20', 'S社の closedAt が入った');
 ok((await closeItems(ip)).join('/') === 'テストP社/テストQ社', '解約したS社は、カードから消える');
 ok((await txt(ip, '.debt.is-done:has-text("テストS社")')).includes('解約済み') && (await ip.locator('.debt.is-done:has-text("テストS社") [data-action="h-close-undo"]').count()) === 1, '一覧のS社に「解約済み」の印と「解約を取り消す」');
-await ip.click('.tabbar [data-tab="records"]');
+await tab(ip, 'records');
 await ip.click('.hb-add');
 await im.sheetOpen();
 {
@@ -1392,18 +1426,22 @@ await im.sheetOpen();
   ok(!opts.some((t) => /テストS社|テストT社/.test(t)) && opts.length === 3, `解約済みの会社（S・T）は借入の選択肢から消える：${opts.join(' / ')}`);
 }
 await ip.click('#sheet [data-action="close-sheet"]');
-await ip.click('.tabbar [data-tab="home"]');
+await tab(ip, 'home');
 // あとで → 7日間隠れる
 await ip.locator('#hb-close .hb-cl-item', { hasText: 'テストP社' }).locator('[data-action="h-close-snooze"]').click();
 ok((await closeItems(ip)).join('/') === 'テストQ社', '「あとで」を押したP社は、カードから隠れる');
 for (const [day, shown] of [['2026-12-26', false], ['2026-12-27', true]]) {
   await I1.context.clock.setFixedTime(new Date(`${day}T10:00:00+09:00`));
   await ip.reload();
+  await ip.waitForSelector('#app:not([hidden])');
+  await tab(ip, 'home'); // 起動は家計の「今月」
   await ip.waitForSelector('.view .card');
   ok((await closeItems(ip)).includes('テストP社') === shown, `${day}（押した日から${day === '2026-12-26' ? 6 : 7}日目）：P社は${shown ? 'また出る' : 'まだ隠れている'}`);
 }
 await I1.context.clock.setFixedTime(NOW);
 await ip.reload();
+await ip.waitForSelector('#app:not([hidden])');
+await tab(ip, 'home'); // 起動は家計の「今月」
 await ip.waitForSelector('.view .card');
 // 取り消し
 await ip.locator('.debt.is-done:has-text("テストS社") [data-action="h-close-undo"]').click();
@@ -1472,9 +1510,9 @@ await op.click('#sheet [data-action="close-sheet"]');
   const rec = await txt(op, '.compare tr.is-rec');
   ok(rec.includes('残高の少ない順') && rec.includes('設定した順番'), '比べる表の印も、設定の順番');
 }
-await op.click('.tabbar [data-tab="forecast"]');
+await tab(op, 'forecast');
 ok((await txt(op, '.legend')).includes('残高の少ない順（設定した順番）'), '予測の凡例も、設定の順番');
-await op.click('.tabbar [data-tab="plan"]');
+await tab(op, 'plan');
 await op.click('[data-action="h-bonus-open"]');
 await om.sheetOpen();
 await op.fill('#bn-amount', '20万');
@@ -1509,7 +1547,7 @@ step('I6 完済のお祝い（すべて完済）にも、解約の一言');
   const t = await modalText(cp);
   ok(t.includes('すべての会社を完済しました') && t.includes('解約がまだなら、ホームの「解約の手続き」から進められます。'), `全社完済のお祝いの最後：${t.slice(0, 90)}`);
   await cm.answer(true);
-  await cp.click('.tabbar [data-tab="home"]');
+  await tab(cp, 'home');
   ok((await closeItems(cp)).join('/') === 'テストP社', 'ホームに「解約の手続き」');
   await C.context.close();
 }
@@ -1543,6 +1581,8 @@ step('I7 バックアップ：書き出し（format 3）→ すべて消す → 
   await bp.click('#sheet [data-action="wipe"]');
   await bm.answer(true);
   ok((await bp.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kanzai-navi:')).length)) === 0, '消したあと、保存データは何も残らない');
+  ok((await currentTab(bp)) === 'month', '消したあとは、家計の「今月」');
+  await tab(bp, 'home');
   ok((await bp.locator('#hb-bonus-plan').count()) === 0 && (await bp.locator('#hb-close').count()) === 0, '画面からも、ボーナスの計画・解約のカードが消える');
   await bp.click('[data-action="open-settings"]');
   await bp.waitForSelector('#hb-bonus-settings');
@@ -1554,6 +1594,7 @@ step('I7 バックアップ：書き出し（format 3）→ すべて消す → 
   const back = await bm.stored();
   const pick = (d) => JSON.stringify({ debts: d.debts, records: d.records, plan: d.plan, budget: d.budget, borrows: d.borrows, bonuses: d.bonuses, habit: d.habit });
   ok(pick(back) === pick(bk.data), '読み込み後：会社・記録・家計・借り直し・ボーナス・設定（返す順番）が、書き出したときと全部同じ');
+  await tab(bp, 'home');
   await bp.waitForSelector('#hb-bonus-plan');
   ok((await txt(bp, '#hb-bonus-plan')).includes('あと 1社'), '画面も戻る：ボーナスの返済計画「あと 1社」');
   await C.context.close();
@@ -1567,7 +1608,7 @@ step('I8 空の状態：会社なし・家計なし');
   await ep.waitForSelector('#app:not([hidden])');
   await ep.waitForSelector('.view .card');
   ok((await ep.locator('#hb-bonus-plan, #hb-close, #hb-streak').count()) === 0, '会社なし：ホームに新しいカードは出ない');
-  await ep.click('.tabbar [data-tab="plan"]');
+  await tab(ep, 'plan');
   await ep.waitForSelector('#hb-bonus-entry');
   ok((await ep.locator('[data-action="h-bonus-open"]').isDisabled()) && (await txt(ep, '#hb-bonus-entry')).includes('返済中の会社がないので、使えません'), '会社なし：ボーナスの使い道は押せない。理由が書いてある');
   await ep.click('.hb-od-note [data-action="open-settings"]');
@@ -1611,7 +1652,7 @@ async function reviewBn(label, opts, width) {
   ok((await clipped('#hb-bonus-plan *, #hb-close *')).length === 0, `${label}：計画・解約のカードの文字が切れていない`);
   ok((await small('#hb-bonus-plan .btn, #hb-close .btn, .debt.is-done .btn')).length === 0, `${label}：ホームのボタンは44px以上`);
   await shot(`${label}-bn-home`, p);
-  await p.click('.tabbar [data-tab="plan"]');
+  await tab(p, 'plan');
   ok((await noOverflow(p)) && (await small('#hb-bonus-entry .btn')).length === 0, `${label}：提案画面の入口：はみ出しなし・44px以上`);
   await p.click('[data-action="h-bonus-open"]');
   await mm.sheetOpen();
@@ -1631,7 +1672,7 @@ async function reviewBn(label, opts, width) {
   await p.locator('#h-bonus-form button[type="submit"]').scrollIntoViewIfNeeded();
   await shot(`${label}-bn-sheet-bottom`, p, false);
   await p.click('#sheet [data-action="close-sheet"]');
-  await p.click('.tabbar [data-tab="home"]');
+  await tab(p, 'home');
   await p.locator('.hb-bn-prow [data-action="h-bonus-paid"]').first().click();
   await mm.sheetOpen();
   ok((await noOverflow(p)) && (await small('#h-paid-form .btn, #h-paid-form .input')).length === 0, `${label}：「返した」のシート：はみ出しなし・44px以上`);
@@ -1788,11 +1829,11 @@ const K1 = await notifyPage();
   ok(nt.body === '1件 記録済み', 'streak: null でも同じ');
 }
 
-step('K2 通知を押す：開いている完済ナビは家計の「今月」へ。開いていなければ ./?open=spend で開く');
+step('K2 通知を押す：開いているアプリは家計の「今月」へ。開いていなければ ./?open=spend で開く');
 {
   const { p, sw } = K1;
-  await p.click('.tabbar [data-tab="home"]');
-  await p.waitForSelector('.tabbar [data-tab="home"][aria-current="page"]');
+  await tab(p, 'home');
+  await p.waitForSelector('[data-vtab="home"][aria-pressed="true"]');
   ok((await p.locator('#today-card').count()) === 0, '（前提）今はホームを見ている');
   await K1.push();
   await sw.evaluate(async () => {
@@ -1800,7 +1841,7 @@ step('K2 通知を押す：開いている完済ナビは家計の「今月」�
     await openFromNotification(x);
   });
   await p.waitForSelector('#today-card');
-  ok((await p.locator('.tabbar [data-tab="budget"]').getAttribute('aria-current')) === 'page', '開いている画面がホームでも、通知を押すと家計の「今月」に移る');
+  ok((await currentTab(p)) === 'month', '開いている画面がプランのホームでも、通知を押すと家計の「今月」に移る');
   // 開いていないとき：openWindow に渡す URL（テスト用のブラウザでは、本当に押した通知でないと窓を開けないので、渡す URL を確かめる）
   const url = await sw.evaluate(async () => {
     const real = { m: self.clients.matchAll, o: self.clients.openWindow };
@@ -1822,12 +1863,12 @@ step('K2 通知を押す：開いている完済ナビは家計の「今月」�
   const q = await newPage();
   await openApp(q.page, baseData(), { tab: 'home', url, waitToday: false });
   await q.page.waitForSelector('#today-card');
-  ok((await q.page.locator('.tabbar [data-tab="budget"]').getAttribute('aria-current')) === 'page' && !q.page.url().includes('open='), `その URL で開くと（最後にホームを開いていても）家計の「今月」。URL から ?open=spend は消える（${q.page.url()}）`);
+  ok((await currentTab(q.page)) === 'month' && !q.page.url().includes('open='), `その URL で開くと（最後にホームを開いていても）家計の「今月」。URL から ?open=spend は消える（${q.page.url()}）`);
   await q.context.close();
   await K1.context.close();
 }
 
-step('K3 ロック中に通知を押す：ロック画面のまま。解除したあと、家計の「今月」');
+step('K3 プランがロック中に通知を押す：ロックを待たずに、すぐ家計の「今月」');
 {
   const c = await notifyPage({ tab: 'home' });
   const { p, sw } = c;
@@ -1841,14 +1882,19 @@ step('K3 ロック中に通知を押す：ロック画面のまま。解除し�
   await p.waitForFunction(() => document.getElementById('modal').open);
   await km.answer(false); // 指紋・顔認証は使わない
   await p.reload();
-  await p.waitForSelector('#lock:not([hidden])');
+  await p.waitForSelector('#app:not([hidden])');
+  await tab(p, 'vault');
+  await p.waitForSelector('.vault-lock'); // プランのロックの欄を見ている
   await c.push();
   await sw.evaluate(async () => openFromNotification((await self.registration.getNotifications())[0]));
-  await p.waitForTimeout(300);
-  ok((await p.locator('#app').isHidden()) && (await p.locator('#today-card').count()) === 0, 'ロック中は、ロック画面のまま（中身は描かれない）');
-  await km.typePin('#lock', '1234');
   await p.waitForSelector('#today-card');
-  ok((await p.locator('.tabbar [data-tab="budget"]').getAttribute('aria-current')) === 'page', 'ロックを解くと、家計の「今月」');
+  ok((await currentTab(p)) === 'month' && (await p.locator('.vault-lock').count()) === 0, 'プランのロックの欄を見ていても、通知を押すとすぐ家計の「今月」');
+  await tab(p, 'vault');
+  await p.waitForSelector('.vault-lock');
+  ok((await p.locator('[data-vtab]').count()) === 0, 'プランはロックのまま');
+  await km.typePin('.vault-lock', '1234');
+  await p.waitForSelector('[data-vtab]');
+  ok(true, 'パスコードでプランが開く');
   await c.context.close();
 }
 

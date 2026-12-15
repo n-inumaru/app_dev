@@ -1,4 +1,4 @@
-// 完済ナビ：画面の組み立てと操作
+// Finance：画面の組み立てと操作
 
 import { simulate, buildPlan, pickResult, monthlyInterest, isStuck, STRATEGY_LABEL, MAX_MONTHS } from './calc.js';
 import {
@@ -28,8 +28,10 @@ import {
   uid,
   getFlag,
   setFlag,
-  getPref,
   setPref,
+  migrateTabPrefs,
+  BUDGET_TABS,
+  VAULT_TABS,
   cascadeDeleteDebt,
   cascadeDeleteRecord,
   countDebtLinks,
@@ -59,19 +61,32 @@ import {
 } from './ui.js';
 
 const APP_VERSION = '1.7.1';
-const RELOCK_AFTER_MS = 60 * 1000; // アプリから離れて1分でロック
-const TITLES = { home: '完済ナビ', plan: '返し方の提案', forecast: '完済の予測', records: '返済の記録', budget: '家計' };
+const APP_NAME = 'Finance';
+// 下のタブ：家計の4つ（ロックなし）と「プラン」（内部名 vault。借金の画面をまとめて、ここに入るときだけロック）
+const TITLES = { month: '今月', items: '収支', history: '履歴', whatif: 'もしも', vault: 'プラン' };
+// プランの中の小タブ
+const VAULT_LABELS = { home: 'ホーム', plan: '提案', forecast: '予測', records: '記録' };
+const isBudgetTab = (tab) => BUDGET_TABS.includes(tab);
 
 let data = loadData();
+const startTabs = migrateTabPrefs(); // 1.x の保存（tab・budget-tab）を 2.0.0 の形に読み替える
 const ui = {
-  tab: TITLES[getPref('tab')] ? getPref('tab') : 'home', // 最後に開いていたタブ（ロック解除後もここから始まる）
-  locked: false,
+  tab: startTabs.tab, // 起動はいつも家計側（最後に開いていた家計のタブ）。プランは起動時に開かない
+  lastBudgetTab: startTabs.tab, // 最後に開いていた家計のタブ（data-goto="budget" の行き先）
+  vtab: startTabs.vaultTab, // プランの最後の小タブ（解除したら、ここを開く）
   scenario: null,
   scheduleLimit: 12,
   recordFilter: 'all',
   installPrompt: null,
-  hiddenAt: 0,
 };
+
+/**
+ * プランが開いているか（解除済みか）。メモリにだけ持つ（localStorage・sessionStorage に書かない）。
+ * だから、アプリの終了・Android が裏で終了させたとき・更新で読み直したときは、ロックに戻る（設計書 finance-design.md「3」の1）
+ */
+let vaultOpen = false;
+/** プランを開ける状態か：解除済み、またはロックを設定していない */
+const vaultUnlocked = () => vaultOpen || !lock.isEnabled();
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -101,8 +116,8 @@ function persist({ touch = true } = {}) {
   return true;
 }
 
-// 家計タブ（今月・収支・履歴・もしも）。画面は js/budget-view.js
-const budgetView = createBudgetView({ getData: () => data, persist, rerender: () => render(), streakHtml: () => habitView.streakHtml('line') });
+// 家計の4つのタブ（今月・収支・履歴・もしも）。画面は js/budget-view.js
+const budgetView = createBudgetView({ getData: () => data, persist, rerender: () => render(), goTab: (tab) => switchTab(tab), streakHtml: () => habitView.streakHtml('line') });
 
 // 借り直しの記録・借り直しなし ○日連続・後払いの名前の設定。画面は js/habit-view.js（data-action は h- で始まる）
 const habitView = createHabitView({ getData: () => data, persist, rerender: () => render(), reopenSettings: () => openSettings() });
@@ -128,7 +143,7 @@ function ensureHabitSince() {
 }
 
 /**
- * ホーム画面のアイコンの長押しメニュー「出費を記録」（./?open=spend）から開いたとき：ロックを解除したあと、家計の「今月」を開く。
+ * ホーム画面のアイコンの長押しメニュー「出費を記録」（./?open=spend）から開いたとき：家計の「今月」を開く（家計にロックはないので、すぐ）。
  * URL の ?open=spend は、起動時に覚えて消す（読み込み直しのたびに開かないように）
  */
 let launchTarget = new URLSearchParams(location.search).get('open');
@@ -137,46 +152,90 @@ if (launchTarget) history.replaceState(null, '', location.pathname + location.ha
 function applyLaunchTarget() {
   if (launchTarget !== 'spend') return;
   launchTarget = null;
-  ui.tab = 'budget';
-  setPref('tab', 'budget');
+  ui.tab = 'month';
+  ui.lastBudgetTab = 'month';
+  setPref('tab', 'month');
   budgetView.showMonth();
 }
 
 function render() {
-  if (ui.locked) return;
   applyLaunchTarget();
+  const inVault = ui.tab === 'vault';
   $('#page-title').textContent = TITLES[ui.tab];
   for (const b of $$('.tabbar [data-tab]')) {
     if (b.dataset.tab === ui.tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
+  // 「ロックする」は、プランを開いていて、ロックを設定しているときだけ
+  $('#vault-lock-btn').hidden = !(inVault && vaultOpen && lock.isEnabled());
+  if (inVault && !vaultUnlocked()) {
+    showVaultLock();
+    return;
+  }
+  closeVaultLock(); // ロックの欄から離れたら、認証の待ちと数字キーのキーボード受付を止める
   const view = $('#view');
   ensureHabitSince(); // 数え始めの日を入れる（まだなら）
-  if (ui.tab === 'home') view.innerHTML = viewHome();
-  else if (ui.tab === 'plan') {
-    view.innerHTML = viewPlan();
-    renderPlanResult();
-  } else if (ui.tab === 'forecast') {
-    view.innerHTML = viewForecast();
-    drawForecastChart();
-  } else if (ui.tab === 'budget') {
+  if (!inVault) {
     budgetView.closePeriods(); // 終わった期間の結果を確定する
+    budgetView.setSub(ui.tab);
     view.innerHTML = budgetView.html();
     budgetView.afterRender();
-  } else view.innerHTML = viewRecords();
-  if (ui.tab === 'home' || ui.tab === 'budget') habitView.tick(); // 連続日数の節目のお祝い（1回だけ）
+    return;
+  }
+  const tabs = `
+    <div class="segmented subtabs" role="group" aria-label="プランの画面">
+      ${VAULT_TABS.map((k) => `<button type="button" data-vtab="${k}" aria-pressed="${ui.vtab === k}">${VAULT_LABELS[k]}</button>`).join('')}
+    </div>`;
+  if (ui.vtab === 'home') view.innerHTML = tabs + viewHome();
+  else if (ui.vtab === 'plan') {
+    view.innerHTML = tabs + viewPlan();
+    renderPlanResult();
+  } else if (ui.vtab === 'forecast') {
+    view.innerHTML = tabs + viewForecast();
+    drawForecastChart();
+  } else view.innerHTML = tabs + viewRecords();
+  if (ui.vtab === 'home') habitView.tick(); // 連続日数の節目のお祝い（1回だけ。プランのホームを開いたときだけ）
 }
 
+/** 下のタブを切り替える（month・items・history・whatif・vault） */
 function switchTab(tab) {
   if (!TITLES[tab]) return;
+  // ロックの欄を出しているときに、もう一度「プラン」を押したら、指紋・顔認証をもう一度呼ぶ
+  if (tab === 'vault' && ui.tab === 'vault' && !vaultUnlocked()) {
+    if (lock.info().passkey && !lock.waitRemaining()) tryPasskey();
+    return;
+  }
   ui.tab = tab;
-  setPref('tab', tab);
-  if (tab === 'forecast') {
-    ui.scenario = null;
-    ui.scheduleLimit = 12;
+  if (isBudgetTab(tab)) {
+    ui.lastBudgetTab = tab;
+    setPref('tab', tab); // 覚えるのは家計のタブだけ（起動はいつも家計側）
   }
   render();
   window.scrollTo(0, 0);
+}
+
+/** プランの中の小タブを切り替える（home・plan・forecast・records）。家計側から呼ばれたら、プランへ移る（ロック中ならロックの欄。解除したらこの小タブ） */
+function switchVaultTab(vtab) {
+  if (!VAULT_TABS.includes(vtab)) return;
+  ui.vtab = vtab;
+  setPref('vault-tab', vtab);
+  if (vtab === 'forecast') {
+    ui.scenario = null;
+    ui.scheduleLimit = 12;
+  }
+  if (ui.tab !== 'vault') {
+    switchTab('vault');
+    return;
+  }
+  render();
+  window.scrollTo(0, 0);
+}
+
+/** data-goto の行き先：家計のタブ・プランの小タブ・'budget'（最後に開いていた家計のタブ） */
+function goTo(target) {
+  if (target === 'budget') switchTab(ui.lastBudgetTab);
+  else if (VAULT_TABS.includes(target)) switchVaultTab(target);
+  else switchTab(target);
 }
 
 // ---------------------------------------------------------------------
@@ -816,6 +875,7 @@ function viewRecords() {
 // =====================================================================
 
 function openDebtForm(id) {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   const d = id ? debtById(id) : null;
   if (id && !d) return;
   openSheet(`
@@ -891,6 +951,7 @@ function updateDebtPreview() {
 }
 
 function submitDebtForm(form) {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   form.dataset.submitted = '1';
   const { values: v, errors } = readDebtForm();
   for (const id of ['d-name', 'd-balance', 'd-rate', 'd-payment']) setError(id, errors[id]);
@@ -920,6 +981,7 @@ function submitDebtForm(form) {
 }
 
 async function deleteDebt(id) {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   const d = debtById(id);
   if (!d) return;
   const links = countDebtLinks(data, id);
@@ -955,6 +1017,7 @@ function addRecord({ debtId, date, type, amount, interest }) {
 }
 
 function openRecordForm(debtId) {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   const debts = activeDebts();
   if (!debts.length) {
     toast('返済中の会社がありません');
@@ -1039,6 +1102,7 @@ function updateRecordPreview() {
 }
 
 function submitRecordForm(form) {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   form.dataset.submitted = '1';
   const { d, amount, interest, date, errors } = readRecordForm();
   for (const id of ['r-amount', 'r-interest']) setError(id, errors[id]);
@@ -1056,6 +1120,7 @@ function submitRecordForm(form) {
 }
 
 function openBulkForm() {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   const debts = activeDebts();
   if (!debts.length) return;
   const p = buildPlan(data.debts, { ...data.plan, lumpSum: 0 });
@@ -1084,6 +1149,7 @@ function openBulkForm() {
 }
 
 function submitBulkForm(form) {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   const date = $('#b-date').value;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     toast('日付を選んでください');
@@ -1118,6 +1184,7 @@ function submitBulkForm(form) {
 }
 
 async function deleteRecord(id) {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   const r = data.records.find((x) => x.id === id);
   if (!r) return;
   const d = debtById(r.debtId);
@@ -1141,6 +1208,7 @@ async function deleteRecord(id) {
 }
 
 async function recordLump() {
+  if (!vaultUnlocked()) return; // プランの操作（念のため、入口でも確かめる）
   const p = plan();
   const r = pickedOf(p);
   if (!r.lumpAllocation.length) return;
@@ -1227,20 +1295,41 @@ async function openSettings() {
         <button type="button" class="btn" data-action="pin-change">パスコードを変える</button>
         <button type="button" class="btn btn-danger" data-action="lock-off">ロックをやめる</button>
       </div>
-      <p class="hint">アプリから離れて1分たつと、もう一度ロックがかかります。</p>`;
+      <p class="hint">一度開いたプランは、アプリを終了する（最近使ったアプリの画面から閉じる）まで開いたままです。プランの画面の右上の「ロックする」で、すぐ閉じられます。</p>`;
   } else {
     lockHtml = `
-      <p class="set-text">アプリを開くときに、4桁のパスコードを求めます。そのあと、指紋・顔認証も登録できます。</p>
+      <p class="set-text">「プラン」を開くときに、4桁のパスコードを求めます。そのあと、指紋・顔認証も登録できます。今月・収支・履歴・もしもは、ロックなしで開けます。</p>
       <button type="button" class="btn btn-primary btn-block" data-action="lock-setup">${icon('lock')}パスコードを設定する</button>`;
+  }
+  // プランを開ける状態（解除済み、またはロック未設定）のときだけ、プランにかかわる節を出す。
+  // ロック中は「夜の通知」「ホーム画面に追加」「家計の計算について」「版表示」だけ（隠れている節があることは書かない。設計書「3」の6）
+  const open = vaultUnlocked();
+  const homeScreen =
+    ui.installPrompt && !standalone
+      ? `<section class="set-sec">
+        <h3 class="set-title">${icon('phone')}ホーム画面</h3>
+        <button type="button" class="btn btn-block" data-action="install">ホーム画面に追加する</button>
+      </section>`
+      : '';
+  if (!open) {
+    openSheet(`
+    ${sheetHead('設定')}
+    <div id="settings-root">
+      ${notifyHtml(nt)}
+      ${homeScreen}
+      ${budgetCalcHtml()}
+      <p class="version">${APP_NAME} v${APP_VERSION}</p>
+    </div>`);
+    return;
   }
   openSheet(`
     ${sheetHead('設定')}
     <div id="settings-root">
-      <section class="set-sec">
+      <section class="set-sec" id="settings-lock">
         <h3 class="set-title">${icon('lock')}ロック</h3>
         ${lockHtml}
       </section>
-      <section class="set-sec">
+      <section class="set-sec" id="settings-backup">
         <h3 class="set-title">${icon('download')}バックアップ</h3>
         <p class="set-text">最後のバックアップ：${last ? dateText(last) : 'まだありません'}</p>
         <div class="btn-col">
@@ -1250,14 +1339,7 @@ async function openSettings() {
         <p class="hint">書き出したファイルは暗号化されません。人に見られない場所に保存してください。機種変更のときは、このファイルを新しいスマホで読み込みます。</p>
       </section>
       ${notifyHtml(nt)}
-      ${
-        ui.installPrompt && !standalone
-          ? `<section class="set-sec">
-        <h3 class="set-title">${icon('phone')}ホーム画面</h3>
-        <button type="button" class="btn btn-block" data-action="install">ホーム画面に追加する</button>
-      </section>`
-          : ''
-      }
+      ${homeScreen}
       ${habitView.settingsHtml()}
       ${bonusView.settingsHtml()}
       <section class="set-sec">
@@ -1271,6 +1353,19 @@ async function openSettings() {
           <li>50年を超える計算は打ち切ります。</li>
         </ul>
       </section>
+      ${budgetCalcHtml()}
+      <section class="set-sec" id="settings-data">
+        <h3 class="set-title">${icon('trash')}データ</h3>
+        <p class="set-text">データはこのスマホのブラウザの中だけに保存され、外部には送られません（夜の通知を使うときも、外に出るのは通知の送り先の情報だけです）。</p>
+        <button type="button" class="btn btn-danger btn-block" data-action="wipe">すべてのデータを消す</button>
+      </section>
+      <p class="version">${APP_NAME} v${APP_VERSION}</p>
+    </div>`);
+}
+
+/** 設定の「家計の計算について」（ロック中も出す。借金の文言はフェーズ3で消す） */
+function budgetCalcHtml() {
+  return `
       <section class="set-sec" id="settings-budget-calc">
         <h3 class="set-title">${icon('wallet')}家計の計算について</h3>
         <ul class="set-list">
@@ -1281,14 +1376,7 @@ async function openSettings() {
           <li><strong>履歴</strong>：期間が終わると、使えた額・使った額・余りを自動で記録します（アプリを開かなかった期間は、そのときの設定で計算します）。終わった期間の出費を直すと、その期間の使った額と余りも直ります。収入・固定費・自由に使える額は、記録した時点のままです。給料日を変えると、前の区切りの履歴はそのまま残り、重なる期間に印がつきます。</li>
           <li>返済の記録は出費ではないので、家計の「使った額」には入りません。</li>
         </ul>
-      </section>
-      <section class="set-sec">
-        <h3 class="set-title">${icon('trash')}データ</h3>
-        <p class="set-text">データはこのスマホのブラウザの中だけに保存され、外部には送られません（夜の通知を使うときも、外に出るのは通知の送り先の情報だけです）。</p>
-        <button type="button" class="btn btn-danger btn-block" data-action="wipe">すべてのデータを消す</button>
-      </section>
-      <p class="version">完済ナビ v${APP_VERSION}</p>
-    </div>`);
+      </section>`;
 }
 
 /**
@@ -1303,7 +1391,7 @@ function notifyHtml(nt) {
   } else if (nt.permission === 'denied') {
     body = `
       <div class="set-row"><span>夜の通知</span><span class="tag">オフ（許可されていません）</span></div>
-      <p class="set-text nt-help">通知が許可されていません。直し方：ホーム画面の完済ナビのアイコンを長押し →「アプリ情報」→「通知」をオンにします（ブラウザで開いているときは、アドレスバーの左のアイコン →「権限」→「通知」を許可）。直したら、設定を開き直してください。</p>`;
+      <p class="set-text nt-help">通知が許可されていません。直し方：ホーム画面の ${APP_NAME} のアイコンを長押し →「アプリ情報」→「通知」をオンにします（ブラウザで開いているときは、アドレスバーの左のアイコン →「権限」→「通知」を許可）。直したら、設定を開き直してください。</p>`;
   } else if (nt.subscribed) {
     body = `
       <div class="set-row"><span>夜の通知</span><span class="tag good">${icon('check')}オン</span></div>
@@ -1430,6 +1518,7 @@ async function confirmCurrentPin(title) {
 }
 
 async function addPasskey() {
+  if (!vaultUnlocked()) return;
   try {
     await lock.registerPasskey();
     toast('指紋・顔認証を登録しました');
@@ -1440,10 +1529,13 @@ async function addPasskey() {
 }
 
 async function setupLock() {
+  if (!vaultUnlocked()) return;
   const pin = await newPinFlow();
   if (!pin) return;
+  vaultOpen = true; // 設定した本人が今プランを開ける状態なので、開いたままにする（次に終了したらロック）
   await lock.setPin(pin);
   toast('パスコードを設定しました');
+  render(); // 「ロックする」のボタンを出す
   if (await lock.passkeySupported()) {
     const ok = await confirmDialog({
       title: '指紋・顔認証も使いますか？',
@@ -1457,6 +1549,7 @@ async function setupLock() {
 }
 
 async function changePin() {
+  if (!vaultUnlocked()) return;
   if (!(await confirmCurrentPin('パスコードを変える'))) return;
   const pin = await newPinFlow();
   if (!pin) return;
@@ -1466,13 +1559,16 @@ async function changePin() {
 }
 
 async function turnOffLock() {
+  if (!vaultUnlocked()) return;
   if (!(await confirmCurrentPin('ロックをやめる'))) return;
   await lock.disable();
   toast('ロックをやめました');
+  render(); // 「ロックする」のボタンを消す
   await refreshSettings();
 }
 
 async function removePasskey() {
+  if (!vaultUnlocked()) return;
   const ok = await confirmDialog({
     title: '指紋・顔認証をやめますか？',
     message: '次からは、パスコードだけで解除します。',
@@ -1485,6 +1581,7 @@ async function removePasskey() {
 }
 
 function exportBackup() {
+  if (!vaultUnlocked()) return; // バックアップには借金のデータが入るので、ロック中は書き出さない
   const blob = new Blob([makeBackup(data)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1520,6 +1617,7 @@ function borrowCountText(borrows) {
 }
 
 async function importBackup(file) {
+  if (!vaultUnlocked()) return;
   if (file.size > 5 * 1024 * 1024) {
     await alertDialog({ title: '読み込めませんでした', message: 'ファイルが大きすぎます。書き出したバックアップのファイルを選んでください。' });
     return;
@@ -1553,7 +1651,7 @@ async function importBackup(file) {
     okLabel: '読み込む',
     danger: data.debts.length > 0 || budgetNow !== BUDGET_EMPTY_TEXT || data.borrows.length > 0,
   });
-  if (!ok || ui.locked) return;
+  if (!ok || !vaultUnlocked()) return;
   next.meta.lastBackupAt = parsed.exportedAt || data.meta.lastBackupAt;
   data = next;
   ui.recordFilter = 'all';
@@ -1568,15 +1666,21 @@ async function wipeAll() {
   removeAllStorage();
   data = emptyData();
   ui.recordFilter = 'all';
-  ui.tab = 'home';
+  // 家計の「今月」を開き、プランは閉じた状態に（ロックも消えるので、次にプランを押せばそのまま開く）
+  vaultOpen = false;
+  ui.tab = 'month';
+  ui.lastBudgetTab = 'month';
+  ui.vtab = 'home';
+  budgetView.showMonth();
   closeAllDialogs();
-  if (ui.locked) unlock();
-  else render();
+  closeVaultLock();
+  render();
   await notify.clearAll(); // 夜の通知の「今日の記録の状況」と、購読も消す（画面を描き直したあと）
   toast('すべてのデータを消しました');
 }
 
 async function confirmWipe() {
+  if (!vaultUnlocked()) return;
   const ok = await confirmDialog({
     title: 'すべてのデータを消しますか？',
     message: '会社・返済の記録・家計・ロックの設定がすべて消えます。夜の通知の購読も解除します。元には戻せません。\n（バックアップのファイルがあれば、読み込んで戻せます。ロックの設定は戻りません）',
@@ -1586,55 +1690,78 @@ async function confirmWipe() {
   if (ok) await wipeAll();
 }
 
-// ---- ロック画面 ----
+// ---- プランのロックの欄（#view の中。全画面にはしない。下のタブはそのまま見えている） ----
 
 let lockPad = null;
 let passkeyAbort = null;
 let passkeyBusy = false;
 let lockWaitTimer = null;
+let skipAutoPasskey = false; // 「ロックする」で閉じた直後は、指紋・顔認証を自動で呼ばない（すぐ開いてしまうため）
 
-function showLockScreen() {
-  closeAllDialogs();
-  ui.locked = true;
-  $('#app').hidden = true;
-  $('#view').innerHTML = '';
+const vaultLockShown = () => !!lockPad && !!$('#view .vault-lock');
+
+/** プランのロックの欄を出す。プランのタブを押した直後に、指紋・顔認証を呼ぶ */
+function showVaultLock() {
+  if (vaultLockShown()) return; // もう出している（描き直しで数字キーを作り直さない）
+  closeVaultLock();
   document.body.classList.remove('covered');
   const st = lock.info();
-  const box = $('#lock');
-  box.innerHTML = `
-    <div class="lock-inner">
-      <div class="lock-icon">${icon('lock')}</div>
-      <h1 class="lock-title">完済ナビ</h1>
-      <p class="lock-sub">${st.passkey ? '指紋・顔認証か、パスコードで解除します' : 'パスコードを入れてください'}</p>
-      <div class="lock-pad"></div>
-      <button type="button" class="link-btn lock-forgot" data-lock-action="forgot">パスコードを忘れたとき</button>
-    </div>`;
-  lockPad?.detachKeyboard();
+  const view = $('#view');
+  view.innerHTML = `
+    <section class="vault-lock" aria-labelledby="vault-lock-title">
+      <div class="lock-inner">
+        <div class="lock-icon">${icon('lock')}</div>
+        <h2 class="lock-title" id="vault-lock-title">プラン</h2>
+        <p class="lock-sub">${st.passkey ? '指紋・顔認証か、パスコードで開きます' : 'パスコードを入れてください'}</p>
+        <div class="lock-pad"></div>
+        <button type="button" class="link-btn lock-forgot" data-lock-action="forgot">パスコードを忘れたとき</button>
+      </div>
+    </section>`;
   lockPad = createPinPad({
     onComplete: async (pin, pad) => {
       const res = await lock.checkPin(pin);
-      if (res.ok) unlock();
+      if (res.ok) unlockVault();
       else if (res.waitMs) startLockWait(res.waitMs);
       else pad.error('パスコードが違います');
     },
-    leftKey: st.passkey ? { label: '指紋・顔認証で解除', icon: icon('fingerprint'), onPress: () => tryPasskey() } : null,
+    leftKey: st.passkey ? { label: '指紋・顔認証で開く', icon: icon('fingerprint'), onPress: () => tryPasskey() } : null,
   });
-  $('.lock-pad', box).append(lockPad.el);
-  box.hidden = false;
+  $('.lock-pad', view).append(lockPad.el);
   lockPad.attachKeyboard();
+  const auto = !skipAutoPasskey;
+  skipAutoPasskey = false;
   const wait = lock.waitRemaining();
   if (wait) startLockWait(wait);
-  else if (st.passkey && document.visibilityState === 'visible') tryPasskeyAfterPaint();
+  else if (auto && st.passkey && document.visibilityState === 'visible') tryPasskeyAfterPaint();
+}
+
+/** ロックの欄を片づける：認証の待ち（passkeyAbort）を止め、数字キーのキーボード受付を外す */
+function closeVaultLock() {
+  passkeyAbort?.abort();
+  clearInterval(lockWaitTimer);
+  lockPad?.detachKeyboard();
+  lockPad = null;
+}
+
+/** 「ロックする」：プランをすぐ閉じる（ロックの欄に戻す） */
+function lockVault() {
+  if (!lock.isEnabled()) return;
+  closeAllDialogs();
+  vaultOpen = false;
+  skipAutoPasskey = true;
+  render();
+  window.scrollTo(0, 0);
+  toast('プランをロックしました');
 }
 
 /**
- * ロック画面が描かれたら、すぐ指紋・顔認証を呼ぶ（以前は、固定で0.3秒待っていた）。
- * 画面にまだフォーカスがないとき（起動した直後など）は、ブラウザが認証を断ることがあるので、フォーカスが来るのを待つ（最大0.3秒）。
+ * ロックの欄が描かれたら、すぐ指紋・顔認証を呼ぶ（固定の待ち時間は入れない）。
+ * 画面にまだフォーカスがないときは、ブラウザが認証を断ることがあるので、フォーカスが来るのを待つ（最大0.3秒）。
  */
 function tryPasskeyAfterPaint() {
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      if (!ui.locked) return;
+      if (!vaultLockShown()) return;
       if (document.hasFocus()) {
         tryPasskey();
         return;
@@ -1673,32 +1800,31 @@ function startLockWait(ms) {
 }
 
 async function tryPasskey() {
-  if (passkeyBusy || !ui.locked) return;
+  if (passkeyBusy || !vaultLockShown()) return;
   passkeyBusy = true;
-  passkeyAbort = new AbortController();
+  const abort = new AbortController();
+  passkeyAbort = abort;
   try {
-    const ok = await lock.unlockWithPasskey(passkeyAbort.signal);
-    if (ok) unlock();
+    const ok = await lock.unlockWithPasskey(abort.signal);
+    if (abort.signal.aborted) return; // 家計のタブへ移ったあと
+    if (ok) unlockVault();
     else lockPad?.message('指紋・顔認証で確認できませんでした。パスコードを入れてください');
   } catch (e) {
     if (e?.name !== 'NotAllowedError' && e?.name !== 'AbortError') lockPad?.message(lock.describeError(e));
   } finally {
     passkeyBusy = false;
-    passkeyAbort = null;
+    if (passkeyAbort === abort) passkeyAbort = null;
   }
 }
 
-function unlock() {
-  passkeyAbort?.abort();
-  clearInterval(lockWaitTimer);
-  lockPad?.detachKeyboard();
-  lockPad = null;
-  ui.locked = false;
-  const box = $('#lock');
-  box.hidden = true;
-  box.innerHTML = '';
-  $('#app').hidden = false;
-  render();
+/** 解除した：アプリが終了するまで開いたまま（メモリだけ）。プランの最後の小タブを開く */
+function unlockVault() {
+  vaultOpen = true;
+  closeVaultLock();
+  if (ui.tab === 'vault') {
+    render();
+    window.scrollTo(0, 0);
+  }
 }
 
 async function forgotPin() {
@@ -1727,22 +1853,38 @@ async function onClick(e) {
   const t = e.target;
   const lockBtn = t.closest('[data-lock-action]');
   if (lockBtn) {
-    if (lockBtn.dataset.lockAction === 'forgot') forgotPin();
+    if (lockBtn.dataset.lockAction === 'forgot' && vaultLockShown()) forgotPin();
     return;
   }
-  if (ui.locked) return;
 
   const tab = t.closest('.tabbar [data-tab]');
   if (tab) {
     switchTab(tab.dataset.tab);
     return;
   }
+  const vtab = t.closest('[data-vtab]');
+  if (vtab) {
+    switchVaultTab(vtab.dataset.vtab);
+    return;
+  }
   const go = t.closest('[data-goto]');
   if (go) {
     closeSheet();
-    switchTab(go.dataset.goto);
+    goTo(go.dataset.goto);
     return;
   }
+  const btn = t.closest('[data-action]');
+  // 家計の操作（b- で始まる）と、ロックに関係のない操作は、いつでも受け付ける
+  if (btn?.dataset.action.startsWith('b-')) {
+    budgetView.onAction(btn);
+    return;
+  }
+  if (btn && ALWAYS_ACTIONS.has(btn.dataset.action)) {
+    await onCommonAction(btn);
+    return;
+  }
+  // ここから下はプランの操作（会社・返済の記録・提案・h- で始まるもの・ロック・バックアップ・すべて消す）。プランを開ける状態のときだけ
+  if (!vaultUnlocked()) return;
   const rtype = t.closest('[data-rtype]');
   if (rtype) {
     const form = $('#record-form');
@@ -1751,9 +1893,7 @@ async function onClick(e) {
     fillRecordDefaults();
     return;
   }
-  const btn = t.closest('[data-action]');
   if (!btn) return;
-  if (btn.dataset.action.startsWith('b-') && budgetView.onAction(btn)) return; // 家計の操作
   if (btn.dataset.action.startsWith('h-') && (habitView.onAction(btn) || bonusView.onAction(btn))) return; // 借り直し・ボーナス・解約の操作
   const id = btn.dataset.id;
   switch (btn.dataset.action) {
@@ -1787,11 +1927,8 @@ async function onClick(e) {
       ui.scheduleLimit += 24;
       renderScenarioDetail();
       break;
-    case 'open-settings':
-      openSettings();
-      break;
-    case 'close-sheet':
-      closeSheet();
+    case 'vault-lock':
+      lockVault();
       break;
     case 'lock-setup':
       setupLock();
@@ -1817,6 +1954,22 @@ async function onClick(e) {
       break;
     case 'wipe':
       confirmWipe();
+      break;
+    default:
+      break;
+  }
+}
+
+// ロックに関係なく、いつでも受け付ける操作（設定を開く・閉じる・夜の通知・ホーム画面に追加）
+const ALWAYS_ACTIONS = new Set(['open-settings', 'close-sheet', 'nt-on', 'nt-copy', 'nt-test', 'nt-off', 'install', 'dismiss-install']);
+
+async function onCommonAction(btn) {
+  switch (btn.dataset.action) {
+    case 'open-settings':
+      openSettings();
+      break;
+    case 'close-sheet':
+      closeSheet();
       break;
     case 'nt-on':
       await turnOnNotify();
@@ -1857,15 +2010,16 @@ function onSubmit(e) {
   const form = e.target;
   if (!(form instanceof HTMLFormElement)) return;
   e.preventDefault();
-  if (ui.locked) return;
+  if (budgetView.onSubmit(form)) return; // 家計のフォームは、いつでも
+  if (!vaultUnlocked()) return; // ここから下はプランのフォーム
   if (form.id === 'debt-form') submitDebtForm(form);
   else if (form.id === 'record-form') submitRecordForm(form);
   else if (form.id === 'bulk-form') submitBulkForm(form);
   else if (habitView.onSubmit(form) || bonusView.onSubmit(form)) return;
-  else budgetView.onSubmit(form);
 }
 
 function onPlanInput(input) {
+  if (!vaultUnlocked()) return;
   const v = parseYen(input.value);
   if (v !== null && Number.isNaN(v)) {
     setError(input.id, '数字で入れてください（例：50000 または 5万）');
@@ -1880,7 +2034,8 @@ function onPlanInput(input) {
 
 function onInput(e) {
   const t = e.target;
-  if (ui.locked) return;
+  if (budgetView.onInput(t)) return; // 家計の入力欄は、いつでも
+  if (!vaultUnlocked()) return; // ここから下はプランの入力欄
   if (t.id === 'plan-lump' || t.id === 'plan-extra') onPlanInput(t);
   else if (t.closest('#debt-form')) updateDebtPreview();
   else if (t.closest('#record-form')) {
@@ -1888,14 +2043,13 @@ function onInput(e) {
     if (t.id === 'r-interest') t.form.dataset.interestDirty = '1';
     updateRecordPreview();
   } else if (habitView.onInput(t) || bonusView.onInput(t)) return;
-  else budgetView.onInput(t);
 }
 
 function onChange(e) {
   const t = e.target;
-  if (ui.locked) return;
+  if (isBudgetTab(ui.tab) && budgetView.onChange(t)) return; // 家計の入力欄は、いつでも
+  if (!vaultUnlocked()) return; // ここから下はプランの入力欄・バックアップの読み込み
   if (habitView.onChange(t) || bonusView.onChange(t)) return;
-  if (ui.tab === 'budget' && budgetView.onChange(t)) return;
   if (t.id === 'record-filter') {
     ui.recordFilter = t.value;
     render();
@@ -1915,15 +2069,14 @@ function onFocusOut(e) {
   bonusView.onFocusOut(t);
 }
 
+/**
+ * アプリの切り替え画面（最近使ったアプリ）に中身を映さない：プランを開いているときだけ（家計を開いているときは隠さない）。
+ * 離れても再ロックはしない（解除はアプリが終了するまで。設計書「2」の5）
+ */
 function onVisibility() {
-  if (!lock.isEnabled()) return;
   if (document.visibilityState === 'hidden') {
-    ui.hiddenAt = Date.now();
-    if (!ui.locked) document.body.classList.add('covered'); // 履歴の画面に中身を映さない
+    if (lock.isEnabled() && vaultOpen && ui.tab === 'vault') document.body.classList.add('covered');
   } else {
-    const away = ui.hiddenAt ? Date.now() - ui.hiddenAt : 0;
-    ui.hiddenAt = 0;
-    if (!ui.locked && away >= RELOCK_AFTER_MS) showLockScreen();
     document.body.classList.remove('covered');
   }
 }
@@ -1943,13 +2096,13 @@ function registerServiceWorker() {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (hadController) toast('新しいバージョンになりました。次に開いたときから使えます');
   });
-  // 夜の通知を押したとき、開いている完済ナビに sw.js から届く：家計の「今月」へ（ロック中なら、解除のあと）
+  // 夜の通知を押したとき、開いているアプリに sw.js から届く：家計の「今月」へ（ロックはないので、すぐ）
   navigator.serviceWorker.addEventListener('message', (e) => {
     if (e.data?.type !== 'kanzai-open' || e.data.target !== 'spend') return;
     launchTarget = 'spend';
-    if (ui.locked) return;
     closeAllDialogs();
     render();
+    window.scrollTo(0, 0);
   });
   navigator.serviceWorker.startMessages();
 }
@@ -1966,29 +2119,29 @@ function init() {
   window.addEventListener(
     'resize',
     debounce(() => {
-      if (ui.locked) return;
-      if (ui.tab === 'forecast') drawForecastChart();
-      else if (ui.tab === 'budget') budgetView.afterRender();
+      if (ui.tab === 'vault') {
+        if (ui.vtab === 'forecast' && vaultUnlocked()) drawForecastChart();
+      } else budgetView.afterRender();
     }, 150),
   );
+  // 「ホーム画面に追加」の案内はプランのホームにある
+  const onVaultHome = () => ui.tab === 'vault' && ui.vtab === 'home' && vaultUnlocked();
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     ui.installPrompt = e;
-    if (ui.tab === 'home' && !ui.locked) render();
+    if (onVaultHome()) render();
   });
   window.addEventListener('appinstalled', () => {
     ui.installPrompt = null;
-    if (!ui.locked) render();
+    if (onVaultHome()) render();
   });
   registerServiceWorker();
   notify.writeFlags(data); // 日付が変わっていても、開いたときに今日の状況にしておく
-  budgetView.closePeriods(); // 閉じている間に終わった期間の結果を確定する（ロック中でも行う。画面には何も出さない）
+  budgetView.closePeriods(); // 閉じている間に終わった期間の結果を確定する
 
-  if (lock.isEnabled()) showLockScreen();
-  else {
-    $('#app').hidden = false;
-    render();
-  }
+  // 起動はいつも家計側で、ロックなし（プランは、押したときにロックの欄を出す）
+  $('#app').hidden = false;
+  render();
 }
 
 init();

@@ -21,7 +21,7 @@ import {
   shiftPeriod,
   syncSnapshotSpent,
 } from './budget.js';
-import { BUDGET_LIMITS, getPref, setPref, uid } from './storage.js';
+import { BUDGET_LIMITS, uid } from './storage.js';
 import { icon } from './icons.js';
 import { calmEnter, closeSheet, confirmDialog, openSheet, setError, sheetHead, toast, yenField } from './ui.js';
 import { createSpendsView } from './budget-spends.js';
@@ -29,12 +29,8 @@ import { createQuickView } from './budget-quick.js';
 import { createHistoryView } from './budget-history.js';
 import { createWhatIfView } from './budget-whatif.js';
 
-const SUBS = [
-  ['month', '今月'],
-  ['items', '収支'],
-  ['history', '履歴'],
-  ['whatif', 'もしも'],
-];
+// 家計の4つの画面（今月・収支・履歴・もしも）は、2.0.0 から下のタブ。どれを出すかは app.js が setSub で渡す
+const SUBS = ['month', 'items', 'history', 'whatif'];
 const MAX_OFFSET = 60; // 前後に移動できる期間の数（5年分くらい）
 const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
 
@@ -52,7 +48,7 @@ const PARTS = [
 ];
 
 const state = {
-  sub: SUBS.some(([k]) => k === getPref('budget-tab')) ? getPref('budget-tab') : 'month',
+  sub: 'month',
   offset: 0, // 今の期間から、何期ずれているか（負なら過去）
 };
 
@@ -132,7 +128,11 @@ function applyVisibility(form) {
 
 // =====================================================================
 
-export function createBudgetView({ getData, persist, rerender, streakHtml = () => '' }) {
+/**
+ * @param {object} deps
+ * @param {(sub: string) => void} deps.goTab  下のタブを切り替える（app.js の switchTab）。画面の中の「収支を入れる」などで使う
+ */
+export function createBudgetView({ getData, persist, rerender, goTab, streakHtml = () => '' }) {
   const settings = () => getData().budget.settings;
   const currentPeriod = () => {
     const s = settings();
@@ -200,14 +200,10 @@ export function createBudgetView({ getData, persist, rerender, streakHtml = () =
   // =====================================================================
 
   function html() {
-    const subs = `
-    <div class="segmented subtabs" role="group" aria-label="家計の画面">
-      ${SUBS.map(([k, t]) => `<button type="button" data-action="b-sub" data-key="${k}" aria-pressed="${state.sub === k}">${t}</button>`).join('')}
-    </div>`;
-    if (state.sub === 'month') return subs + monthHtml();
-    if (state.sub === 'items') return subs + itemsHtml();
-    if (state.sub === 'history') return subs + historyView.html();
-    return subs + whatifView.html();
+    if (state.sub === 'month') return monthHtml();
+    if (state.sub === 'items') return itemsHtml();
+    if (state.sub === 'history') return historyView.html();
+    return whatifView.html();
   }
 
   function periodNav(period) {
@@ -1072,20 +1068,17 @@ export function createBudgetView({ getData, persist, rerender, streakHtml = () =
     }
   }
 
-  function go(sub) {
+  /** 出す画面を決める（app.js の下のタブから。描き直しは呼ぶ側）。保存（最後に開いていたタブ）も app.js がする */
+  function setSub(sub) {
+    if (!SUBS.includes(sub)) return;
     if (sub !== state.sub) historyView.reset();
     state.sub = sub;
-    setPref('budget-tab', sub);
-    rerender();
-    window.scrollTo(0, 0);
   }
 
-  /** 「今月」を、今の期間で開く（ホーム画面のアイコンの「出費を記録」から。描き直しは呼ぶ側） */
+  /** 「今月」を、今の期間で開く（ホーム画面のアイコンの「出費を記録」・夜の通知から。描き直しは呼ぶ側） */
   function showMonth() {
-    if (state.sub !== 'month') historyView.reset();
-    state.sub = 'month';
+    setSub('month');
     state.offset = 0;
-    setPref('budget-tab', 'month');
   }
 
   /** @returns {boolean} この操作を処理したら true */
@@ -1093,7 +1086,7 @@ export function createBudgetView({ getData, persist, rerender, streakHtml = () =
     const id = btn.dataset.id;
     switch (btn.dataset.action) {
       case 'b-sub':
-        go(btn.dataset.key);
+        goTab(btn.dataset.key);
         return true;
       case 'b-prev':
       case 'b-next':
@@ -1197,5 +1190,5 @@ export function createBudgetView({ getData, persist, rerender, streakHtml = () =
     return true;
   }
 
-  return { html, afterRender, onAction, onSubmit, onInput, onChange: onInput, closePeriods, showMonth };
+  return { html, afterRender, onAction, onSubmit, onInput, onChange: onInput, closePeriods, setSub, showMonth };
 }

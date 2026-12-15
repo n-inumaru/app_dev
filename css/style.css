@@ -186,6 +186,18 @@ body.covered dialog {
   letter-spacing: 0.02em;
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* プランの「ロックする」（プランを開いていて、ロックを設定しているときだけ出る） */
+.btn.topbar-lock {
+  min-height: 44px;
+  padding: 0 10px;
+}
+
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -2658,12 +2670,10 @@ dialog::backdrop {
   background: var(--page);
 }
 
-.lock {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  overflow-y: auto;
-  background: var(--page);
+/* プランのロックの欄（#view の中。全画面にしない。下のタブはそのまま見えている） */
+.vault-lock .lock-inner {
+  min-height: auto;
+  padding: 16px 0 8px;
 }
 
 .pin-screen,

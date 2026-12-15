@@ -529,7 +529,7 @@ export function readBackup(text) {
     throw new Error('ファイルを読み取れませんでした。書き出したバックアップのファイルを選んでください。');
   }
   if (!obj || obj.app !== 'kanzai-navi' || !obj.data) {
-    throw new Error('完済ナビのバックアップファイルではありません。');
+    throw new Error('Finance のバックアップファイルではありません。');
   }
   if (Number(obj.format) > BACKUP_FORMAT) {
     throw new Error('新しいバージョンで作られたファイルです。アプリを更新してから読み込んでください。');
@@ -576,6 +576,40 @@ export function setPref(name, value) {
   } catch {
     /* 保存できなくても、アプリは動く */
   }
+}
+
+export function removePref(name) {
+  try {
+    localStorage.removeItem(PREFIX + name);
+  } catch {
+    /* 消せなくても、アプリは動く */
+  }
+}
+
+/** 下のタブ（家計の4つ）と、プランの中の小タブ（2.0.0〜） */
+export const BUDGET_TABS = ['month', 'items', 'history', 'whatif'];
+export const VAULT_TABS = ['home', 'plan', 'forecast', 'records'];
+
+/**
+ * 最後に開いていたタブの保存を、2.0.0 の形に読み替える（設計書 finance-design.md の「8」）。何度呼んでもよい。
+ * - `tab`：家計のタブ（month・items・history・whatif）だけ
+ * - `vault-tab`：プランの小タブ（home・plan・forecast・records）
+ * - 古い `tab` が 'budget' なら、`budget-tab` の値を `tab` に。古い `tab` が home などなら、`vault-tab` に移して `tab` は 'month'
+ * - `budget-tab` は使わなくなるので消す
+ * @returns {{ tab: string, vaultTab: string }}
+ */
+export function migrateTabPrefs() {
+  const old = getPref('tab');
+  const oldBudget = getPref('budget-tab');
+  if (old === 'budget') setPref('tab', BUDGET_TABS.includes(oldBudget) ? oldBudget : 'month');
+  else if (VAULT_TABS.includes(old)) {
+    if (!VAULT_TABS.includes(getPref('vault-tab'))) setPref('vault-tab', old);
+    setPref('tab', 'month');
+  }
+  if (oldBudget !== null) removePref('budget-tab');
+  const tab = getPref('tab');
+  const vaultTab = getPref('vault-tab');
+  return { tab: BUDGET_TABS.includes(tab) ? tab : 'month', vaultTab: VAULT_TABS.includes(vaultTab) ? vaultTab : 'home' };
 }
 
 /** このアプリが保存したものを、すべて消す */

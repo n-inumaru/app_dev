@@ -18,22 +18,23 @@
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
-  <div id="lock" class="lock" hidden></div>
-
   <div id="app" hidden>
     <header class="topbar">
       <h1 id="page-title" class="topbar-title">Finance</h1>
-      <button type="button" class="icon-btn" data-action="open-settings" aria-label="設定"><span data-icon="settings"></span></button>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-sm btn-ghost topbar-lock" id="vault-lock-btn" data-action="vault-lock" hidden><span data-icon="lock"></span>ロックする</button>
+        <button type="button" class="icon-btn" data-action="open-settings" aria-label="設定"><span data-icon="settings"></span></button>
+      </div>
     </header>
 
     <main id="view" class="view"></main>
 
     <nav class="tabbar" aria-label="画面の切り替え">
-      <button type="button" data-tab="home"><span data-icon="home"></span><span>ホーム</span></button>
-      <button type="button" data-tab="plan"><span data-icon="bulb"></span><span>提案</span></button>
-      <button type="button" data-tab="forecast"><span data-icon="chart"></span><span>予測</span></button>
-      <button type="button" data-tab="records"><span data-icon="list"></span><span>記録</span></button>
-      <button type="button" data-tab="budget"><span data-icon="wallet"></span><span>家計</span></button>
+      <button type="button" data-tab="month"><span data-icon="wallet"></span><span>今月</span></button>
+      <button type="button" data-tab="items"><span data-icon="list"></span><span>収支</span></button>
+      <button type="button" data-tab="history"><span data-icon="chart"></span><span>履歴</span></button>
+      <button type="button" data-tab="whatif"><span data-icon="bulb"></span><span>もしも</span></button>
+      <button type="button" data-tab="vault"><span data-icon="lock"></span><span>プラン</span></button>
     </nav>
   </div>
 

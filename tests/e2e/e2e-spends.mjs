@@ -8,6 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
+import { tab, currentTab, currentVaultTab, inBudget } from './nav.mjs';
 
 const OUT = process.argv[2] || join(tmpdir(), 'kanzai-e2e', 'spends');
 mkdirSync(OUT, { recursive: true });
@@ -561,7 +562,7 @@ async function heavy(count, label, limitMs, { atLimit = false } = {}) {
   // 家計タブを開いて、今月と一覧が出るまで（ブラウザの中で測る）
   const ms = await p.evaluate(() => {
     const t = performance.now();
-    document.querySelector('.tabbar [data-tab="budget"]').click();
+    document.querySelector('.tabbar [data-tab="month"]').click(); // 起動しても「今月」だが、押すと描き直す
     return performance.now() - t;
   });
   await p.waitForSelector('#spend-list .brow');

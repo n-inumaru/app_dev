@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
+import { tab, currentTab, currentVaultTab, inBudget } from './nav.mjs';
 
 const OUT = process.argv[2] || join(tmpdir(), 'kanzai-e2e', 'budget');
 mkdirSync(OUT, { recursive: true });
@@ -63,7 +64,7 @@ const answer = async (yes) => {
 const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('kanzai-navi:data')));
 const num = (s) => Number(s.replace(/[^\d]/g, ''));
 const noOverflow = (p) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-const subTab = (key) => page.click(`.subtabs [data-key="${key}"]`);
+const subTab = (key) => tab(page, key);
 const heroText = async () => (await text('.hero-value')).replace(/\s/g, '');
 
 // 平日の数（テスト用の別の書き方。アプリのコードは使わない）
@@ -94,17 +95,26 @@ async function addIncome({ name, amount, months = null, day = null }) {
 }
 
 // ---------------------------------------------------------------
-step('はじめて開く：下のタブが5つ、家計タブ');
+step('はじめて開く：下のタブが5つ（家計の4つ＋プラン）');
 await page.goto(BASE);
 await page.waitForSelector('#app:not([hidden])');
 ok((await page.locator('.tabbar [data-tab]').count()) === 5, '下のタブが5つ');
-ok((await text('.tabbar [data-tab="budget"]')) === '家計', '5つ目は「家計」');
-ok((await page.locator('.tabbar [data-tab="budget"] svg').count()) === 1, '家計タブにアイコンがある（wallet）');
-ok((await text('.view')).includes('まずは会社を登録'), '最初はホームが開く');
-await page.click('[data-tab="budget"]');
-ok((await text('#page-title')) === '家計', '見出しが「家計」');
-ok((await page.locator('.subtabs button').count()) === 4, '小タブが4つ');
-ok((await page.locator('.subtabs button').allInnerTexts()).join('/') === '今月/収支/履歴/もしも', '今月／収支／履歴／もしも');
+ok((await page.locator('.tabbar [data-tab]').allInnerTexts()).map((x) => x.trim()).join('/') === '今月/収支/履歴/もしも/プラン', '今月／収支／履歴／もしも／プラン');
+ok((await page.locator('.tabbar [data-tab] svg').count()) === 5, '5つともアイコンがある');
+ok((await currentTab(page)) === 'month', '最初は「今月」が開く');
+ok((await text('#page-title')) === '今月', '見出しはタブ名そのまま（今月）');
+ok((await page.locator('#view .subtabs').count()) === 0, '家計の画面に小タブはない（下のタブに格上げ）');
+for (const [k, t] of [['items', '収支'], ['history', '履歴'], ['whatif', 'もしも'], ['month', '今月']]) {
+  await tab(page, k);
+  ok((await text('#page-title')) === t, `見出しは「${t}」`);
+}
+{
+  // 幅360pxでも、5つのタブの文字が1行に収まる
+  await page.setViewportSize({ width: 360, height: 780 });
+  const oneLine = await page.locator('.tabbar [data-tab] span:last-child').evaluateAll((els) => els.every((e) => e.getClientRects().length === 1 && e.scrollWidth <= e.parentElement.clientWidth));
+  ok(oneLine, '幅360pxでも、5つのタブの文字が崩れない');
+  await page.setViewportSize({ width: 393, height: 852 });
+}
 ok((await text('.empty h2')).includes('収入と固定費を入れましょう'), '何も入れていないときの案内が出る');
 await shot('month-empty');
 
@@ -118,7 +128,7 @@ await subTab('month');
 
 step('案内から「収支」へ。給料日の設定');
 await page.click('.empty [data-action="b-sub"]');
-ok((await page.getAttribute('.subtabs [data-key="items"]', 'aria-pressed')) === 'true', '収支の画面になる');
+ok((await currentTab(page)) === 'items', '収支の画面になる');
 ok((await text('.pnav-range')) === '11月25日〜12月24日', '今日（11/26）を含む期間：11月25日〜12月24日');
 ok((await text('.pnav .tag')) === '今の期間', '「今の期間」と出る');
 ok((await text('[data-action="b-payday"]')).includes('毎月 25日'), '給料日は毎月25日（初期）');
@@ -215,8 +225,8 @@ ok((await text('.view')).includes('住居') && (await text('.view')).includes('�
 const lunchRow = await page.locator('[data-action="b-fixed-edit"]', { hasText: 'テスト昼食' }).innerText();
 ok(lunchRow.includes('15,400円') && lunchRow.includes('700円 × 22回'), '昼食：700円 × 22回 = 15,400円');
 
-step('借入の返済は固定費に自動で入る（ホームで会社を登録）');
-await page.click('[data-tab="home"]');
+step('借入の返済は固定費に自動で入る（プランのホームで会社を登録）');
+await tab(page, 'home');
 await page.click('.view [data-action="add-debt"]');
 await page.fill('#d-name', 'テストA社');
 await page.fill('#d-balance', '300000');
@@ -224,8 +234,8 @@ await page.fill('#d-rate', '15');
 await page.fill('#d-payment', '10000');
 await page.click('#debt-form button[type="submit"]');
 await sheetClosed();
-await page.click('[data-tab="budget"]');
-ok((await page.getAttribute('.subtabs [data-key="items"]', 'aria-pressed')) === 'true', '家計に戻ると、さっきの小タブ（収支）が開く');
+await tab(page, 'budget');
+ok((await currentTab(page)) === 'items', '家計に戻ると、さっきのタブ（収支）が開く');
 ok((await text('.view')).includes('借入の返済（自動）') && (await text('.view')).includes('10,000円'), '固定費に「借入の返済（自動）10,000円」が入る');
 ok((await page.locator('.brow[data-goto="home"]').count()) === 1, '返済の行は、タップするとホームへ');
 
@@ -251,9 +261,9 @@ console.log('   合計:', totals);
 ok(totals.includes('収入 680,000円') && totals.includes('固定費 155,400円') && totals.includes('貯金の取り分 68,000円') && totals.includes('返済への上乗せ 20,000円'), '合計：収入680,000 − 固定費155,400 − 貯金68,000 − 上乗せ20,000');
 ok(totals.includes('自由に使える額 436,600円'), '＝ 自由に使える額 436,600円');
 await shot('items');
-await page.click('[data-tab="plan"]');
+await tab(page, 'plan');
 ok((await page.inputValue('#plan-extra')) === '20,000', '提案の画面にも 20,000 が入っている');
-await page.click('[data-tab="budget"]');
+await tab(page, 'budget');
 
 step('今月：自由に使える額と、収入の使い道の積み上げ棒');
 await subTab('month');
@@ -535,13 +545,15 @@ step('開き直しても、最後に開いていたタブ（家計の収支）�
 const seed = await page.evaluate(() => localStorage.getItem('kanzai-navi:data'));
 await page.reload();
 await page.waitForSelector('#app:not([hidden])');
-ok((await page.getAttribute('.tabbar [data-tab="budget"]', 'aria-current')) === 'page', '家計タブが開く');
-ok((await page.getAttribute('.subtabs [data-key="items"]', 'aria-pressed')) === 'true', '小タブも「収支」');
+ok((await currentTab(page)) === 'items', '「収支」のタブが開く');
 ok((await text('#b-totals')).replace(/\s+/g, ' ').includes('436,600円'), 'データも残っている');
-await page.click('[data-tab="forecast"]');
+await tab(page, 'forecast');
 await page.reload();
 await page.waitForSelector('#app:not([hidden])');
-ok((await page.getAttribute('.tabbar [data-tab="forecast"]', 'aria-current')) === 'page', '予測タブで閉じたら、予測タブが開く');
+ok((await currentTab(page)) === 'items', 'プラン（予測）で閉じても、起動は家計側（最後の家計のタブ＝収支）');
+ok((await page.evaluate(() => [localStorage.getItem('kanzai-navi:tab'), localStorage.getItem('kanzai-navi:vault-tab')].join('/'))) === 'items/forecast', '保存：tab は家計のタブ、vault-tab はプランの小タブ');
+await tab(page, 'vault');
+ok((await currentVaultTab(page)) === 'forecast', 'プランを押すと、最後の小タブ（予測）が開く');
 
 step('終わった期間は、起動時に履歴として確定される');
 await page.evaluate(() => {
@@ -565,7 +577,7 @@ await page.evaluate(() => {
 
 // ---------------------------------------------------------------
 step('バックアップ：家計も入る。format 1 のファイルは警告つき');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 await page.click('[data-action="open-settings"]');
 const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-action="export"]')]);
 const backupPath = `${OUT}/backup.json`;
@@ -597,16 +609,16 @@ await page.click('[data-action="wipe"]');
 await answer(true);
 await page.waitForSelector('.empty');
 ok((await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kanzai-navi:')).length)) === 0, '保存データがすべて消えた（最後に開いていたタブの記録も）');
-ok((await page.getAttribute('.tabbar [data-tab="home"]', 'aria-current')) === 'page', 'ホームに戻る');
+ok((await currentTab(page)) === 'month', '家計の「今月」に戻る');
 await page.setInputFiles('#import-file', backupPath);
 await modalOpen();
 await answer(true);
-await page.click('[data-tab="budget"]');
+await tab(page, 'budget');
 await subTab('items');
 ok((await text('#b-totals')).replace(/\s+/g, ' ').includes('自由に使える額 436,600円'), '読み込むと、家計も元どおり（436,600円）');
 
 // ---------------------------------------------------------------
-step('ロック：解除しても、最後に開いていたタブ（家計）から始まる');
+step('ロック：起動は家計（ロックなし）。プランだけロック');
 await page.click('[data-action="open-settings"]');
 await page.click('[data-action="lock-setup"]');
 for (const pin of ['2580', '2580']) {
@@ -619,16 +631,23 @@ if (await page.evaluate(() => document.getElementById('modal').open)) await answ
 await page.waitForFunction(() => document.querySelector('#settings-root')?.textContent.includes('パスコードを変える'));
 await page.click('[data-action="close-sheet"]');
 await sheetClosed();
-await subTab('month'); // 最後に開いたのは「家計の今月」
+await subTab('month'); // 最後に開いたのは「今月」
 await page.reload();
-await page.waitForSelector('#lock:not([hidden])');
-ok(await page.locator('#app').isHidden() && (await page.locator('#view').innerHTML()) === '', 'ロック中は、家計の中身が画面に描かれていない');
-await page.waitForTimeout(500);
-for (const d of '2580') await page.click(`#lock [data-key="${d}"]`);
 await page.waitForSelector('#app:not([hidden])');
-ok((await page.getAttribute('.tabbar [data-tab="budget"]', 'aria-current')) === 'page', '解除後は、家計タブが開く');
-ok((await page.getAttribute('.subtabs [data-key="month"]', 'aria-pressed')) === 'true', '小タブも「今月」');
+ok((await currentTab(page)) === 'month' && (await page.locator('.vault-lock').count()) === 0, 'ロックを設定していても、起動するとロックなしで「今月」が開く');
 ok((await heroText()) === '436,600円', '家計の数字も出る');
+await tab(page, 'items');
+await page.fill('#bz-extra', '3万'); // 家計の入力は、プランがロック中でも受け付ける
+await page.waitForTimeout(100);
+ok((await stored()).plan.monthlyExtra === 30000, '家計の入力は、プランがロック中でも保存できる');
+await page.fill('#bz-extra', '2万');
+await page.waitForTimeout(100);
+await tab(page, 'vault');
+await page.waitForSelector('.vault-lock');
+ok((await page.locator('[data-vtab]').count()) === 0, 'プランはロックの欄になる');
+for (const d of '2580') await page.click(`.vault-lock [data-key="${d}"]`);
+await page.waitForSelector('[data-vtab]');
+ok(true, 'パスコードでプランが開く');
 
 // ---------------------------------------------------------------
 step('幅393のダーク表示と、幅360のライト・ダーク（保存データを入れて、目で確認する）');
@@ -645,7 +664,7 @@ async function review(label, opts, width) {
   }, seed);
   await p.goto(BASE);
   await p.waitForSelector('#app:not([hidden])');
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('.sbar');
   ok(await noOverflow(p), `${label}：今月は横にはみ出さない`);
   await shot(`${label}-month`, p);
@@ -653,7 +672,7 @@ async function review(label, opts, width) {
   await p.click('.table-view summary');
   ok(await noOverflow(p), `${label}：内訳と表を開いても、横にはみ出さない`);
   await shot(`${label}-month-open`, p);
-  await p.click('.subtabs [data-key="items"]');
+  await tab(p, 'items');
   ok(await noOverflow(p), `${label}：収支は横にはみ出さない`);
   await shot(`${label}-items`, p);
   await p.click('[data-action="b-fixed-edit"]:has-text("テスト昼食")');
@@ -667,7 +686,7 @@ async function review(label, opts, width) {
   await shot(`${label}-fixed-sheet-off`, p, false);
   await p.click('[data-action="close-sheet"]');
   await p.waitForFunction(() => !document.getElementById('sheet').open);
-  await p.click('.subtabs [data-key="history"]');
+  await tab(p, 'history');
   await shot(`${label}-history-soon`, p, false);
   // 下のタブ：5つが収まり、文字が折り返さない
   const tabs = await p.locator('.tabbar button').evaluateAll((els) =>
@@ -686,7 +705,7 @@ async function review(label, opts, width) {
   }, negSeed);
   await neg.page.goto(BASE);
   await neg.page.waitForSelector('#app:not([hidden])');
-  await neg.page.click('[data-tab="budget"]');
+  await tab(neg.page, 'budget');
   await neg.page.waitForSelector('.warn');
   ok(await noOverflow(neg.page), `${label}：マイナスの画面も横にはみ出さない`);
   await shot(`${label}-month-negative`, neg.page);
@@ -701,7 +720,7 @@ await review('w360-dark', { colorScheme: 'dark' }, 360);
   await p.addInitScript((s) => localStorage.setItem('kanzai-navi:data', s), seed);
   await p.goto(BASE);
   await p.waitForSelector('#app:not([hidden])');
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('.sbar');
   const dc = await p.locator('.sbar-block').evaluateAll((els) => els.map((e) => getComputedStyle(e).backgroundColor));
   ok(dc.join('|') === 'rgb(217, 89, 38)|rgb(25, 158, 112)|rgb(201, 133, 0)|rgb(57, 135, 229)', 'ダークの色：オレンジ・水色・黄色・青（検証済みの値）');

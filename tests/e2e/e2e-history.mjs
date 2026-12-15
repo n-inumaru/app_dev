@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
+import { tab, currentTab, currentVaultTab, inBudget } from './nav.mjs';
 
 const OUT = process.argv[2] || join(tmpdir(), 'kanzai-e2e', 'history');
 mkdirSync(OUT, { recursive: true });
@@ -192,7 +193,7 @@ await openApp(page, historyData());
   const s = await stored();
   ok(Object.keys(s.budget.snapshots).length === 14, `起動しても、確定した履歴は14期間のまま（${Object.keys(s.budget.snapshots).length}）`);
   ok(s.budget.snapshots['2026-03-01'].spent === 200000 && s.budget.snapshots['2026-03-01'].leftover === -20000, '履歴の値は、書き換わらない（3月：使った額 200,000円・余り −20,000円）');
-  ok((await page.locator('.subtabs [aria-pressed="true"]').innerText()) === '履歴', '履歴の小タブが選ばれている');
+  ok((await page.locator('.tabbar [aria-current="page"]').innerText()) === '履歴', '履歴の小タブが選ばれている');
   ok((await rows().count()) === 15, `一覧は15行（今の期間＋確定した14期間）：${await rows().count()}`);
   const now = await rowText(0);
   ok(now.includes('今の期間') && now.includes('11月1日〜11月30日') && now.includes('途中'), `先頭は今の期間：${now}`);
@@ -269,7 +270,7 @@ step('履歴：最近12期間の棒グラフ（余り。ゼロの線から、＋
 
 step('履歴：出費を直すと、履歴の値も変わる（画面は「変わった」とは知らせず、開くたびに最新を出す）');
 {
-  await page.click('[data-action="b-sub"][data-key="month"]');
+  await tab(page, 'month');
   await page.waitForSelector('#today-card');
   await page.click('[data-action="b-prev"]'); // 10月
   await page.click('#spend-list .brow:has-text("テスト出費2026-10")');
@@ -277,7 +278,7 @@ step('履歴：出費を直すと、履歴の値も変わる（画面は「変�
   await page.fill('#sp-amount', '100000');
   await page.click('#b-spend-form button[type="submit"]');
   await sheetClosed();
-  await page.click('[data-action="b-sub"][data-key="history"]');
+  await tab(page, 'history');
   await page.waitForSelector('#hist-list');
   const oct = await rowText(1);
   ok(oct.includes('使った額 100,000円') && oct.includes('余り 80,000円'), `10月の履歴が直っている：${oct}`);
@@ -397,9 +398,8 @@ step('履歴：確定した期間が600件でも、1秒以内に出る');
   await p.waitForSelector('#app:not([hidden])');
   const boot = performance.now() - t0;
   const ms = await p.evaluate(() => {
-    document.querySelector('.tabbar [data-tab="budget"]').click(); // 家計タブ（今月）
     const t = performance.now();
-    document.querySelector('[data-action="b-sub"][data-key="history"]').click();
+    document.querySelector('.tabbar [data-tab="history"]').click();
     return performance.now() - t;
   });
   await p.waitForSelector('#hist-list');
@@ -454,7 +454,7 @@ step('提案画面：家計の「自由に使える額（返済への上乗せ�
   const c = await newPage();
   const p = c.page;
   await openApp(p, linkData(), 'month', '#today-card');
-  await p.click('[data-tab="plan"]');
+  await tab(p, 'plan');
   await p.waitForSelector('#plan-guide-text');
   let g = flat(await text('#plan-guide-text', p));
   ok(g.includes('158,000円') && g.includes('11月1日〜11月30日') && g.includes('返済への上乗せの前'), `目安：158,000円（今の期間 11月1日〜11月30日）：${g}`);
@@ -486,7 +486,7 @@ step('提案画面：家計の「自由に使える額（返済への上乗せ�
   d.budget.incomes[0].amount = 100000;
   d.budget.fixed[0].amount = 150000;
   await openApp(c.page, d, 'month', '#today-card');
-  await c.page.click('[data-tab="plan"]');
+  await tab(c.page, 'plan');
   await c.page.waitForSelector('#plan-guide-text');
   const g = flat(await text('#plan-guide-text', c.page));
   ok((await c.page.locator('#plan-guide-text.warn').count()) === 1 && g.includes('−72,000円') && g.includes('5,000円'), `目安がマイナス＋余剰金あり：注意が出る：${g}`);
@@ -497,7 +497,7 @@ step('提案画面：家計の「自由に使える額（返済への上乗せ�
   // 家計に何も入れていないときは、目安を出さない
   const c = await newPage();
   await openApp(c.page, linkData({ noBudget: true }), 'month', '.empty');
-  await c.page.click('[data-tab="plan"]');
+  await tab(c.page, 'plan');
   await c.page.waitForSelector('#plan-guide', { state: 'attached' });
   ok((await c.page.locator('#plan-guide-text').count()) === 0 && (await text('#plan-guide', c.page)) === '', '家計に何も入れていない：目安は出ない');
   await c.page.fill('#plan-extra', '300000');
@@ -512,7 +512,7 @@ step('提案画面：家計の「自由に使える額（返済への上乗せ�
   d.budget.incomes = [];
   d.budget.fixed = [];
   await openApp(c.page, d, 'month', '#today-card');
-  await c.page.click('[data-tab="plan"]');
+  await tab(c.page, 'plan');
   await c.page.waitForSelector('#plan-guide-text');
   ok(flat(await text('#plan-guide-text', c.page)).includes('−22,000円'), `出費だけの家計：目安は 収入0 − 返済 22,000円 ＝ −22,000円：${flat(await text('#plan-guide-text', c.page))}`);
   await c.context.close();
@@ -526,22 +526,22 @@ step('返済の記録は出費ではない：記録しても、家計の使っ�
   ok((await statText(p, '使った額')) === '9,500円' && (await statText(p, '余り')) === '143,500円', '記録の前：使った額 9,500円・余り 143,500円');
   ok((await heroText(p)) === 153000, '記録の前：自由に使える額 153,000円');
   const before = await stored(p);
-  await p.click('[data-tab="home"]');
+  await tab(p, 'home');
   await p.click('.debt:has-text("テストA社") [data-action="add-record"]');
   await p.waitForSelector('#record-form');
   await p.fill('#r-amount', '30000'); // 毎月の返済より多く払う
   await p.click('#record-form button[type="submit"]');
   await sheetClosed(p);
-  await p.click('[data-tab="records"]');
+  await tab(p, 'records');
   ok((await p.locator('.rec').count()) === 1, '返済の記録が1件できた（記録タブ）');
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('#today-card');
   ok((await statText(p, '使った額')) === '9,500円' && (await statText(p, '余り')) === '143,500円', '記録のあと：使った額 9,500円・余り 143,500円のまま');
   ok((await heroText(p)) === 153000, '記録のあとも：自由に使える額 153,000円のまま（返済額は変わらないので）');
   const after = await stored(p);
   ok(after.budget.spends.length === before.budget.spends.length && after.records.length === 1, `家計の出費は増えない（${after.budget.spends.length}件）。返済の記録だけが1件増える`);
   ok(JSON.stringify(after.budget.snapshots) === JSON.stringify(before.budget.snapshots), '履歴（確定した期間）も変わらない');
-  await p.click('[data-action="b-sub"][data-key="history"]');
+  await tab(p, 'history');
   await p.waitForSelector('#hist-list');
   ok(flat(await rowText(0, p)).includes('使った額 9,500円'), '履歴の画面の「今の期間」も、使った額 9,500円のまま');
   await c.context.close();
@@ -549,7 +549,7 @@ step('返済の記録は出費ではない：記録しても、家計の使っ�
 
 step('完済のお祝い：「余剰金に足す」と「自由に使う（足さない）」の意味がわかる文言');
 async function payOffA(p) {
-  await p.click('[data-tab="home"]');
+  await tab(p, 'home');
   await p.click('.debt:has-text("テストA社") [data-action="add-record"]');
   await p.waitForSelector('#record-form');
   await p.click('[data-rtype="extra"]');
@@ -578,7 +578,7 @@ async function payOffA(p) {
   ok((await text('#toast', p)) === '足さずに、自由に使えるお金にしました', `トースト：${await text('#toast', p)}`);
   const s = await stored(p);
   ok(s.plan.monthlyExtra === 5000, '「自由に使う」：毎月の余剰金は 5,000円のまま');
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('#today-card');
   // 固定費 7万＋B社 1.2万＝8.2万 → 25万 − 8.2万 − 上乗せ 5,000 ＝ 163,000円（A社の 10,000円が自由に使えるお金になった）
   ok((await heroText(p)) === 163000, '家計の自由に使える額：153,000円 → 163,000円（A社の分 10,000円が増えた）');
@@ -593,7 +593,7 @@ async function payOffA(p) {
   ok((await text('#toast', p)) === '毎月の余剰金を 15,000円 にしました', `トースト：${await text('#toast', p)}`);
   const s = await stored(p);
   ok(s.plan.monthlyExtra === 15000, '「余剰金に足す」：毎月の余剰金 5,000円 → 15,000円');
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('#today-card');
   ok((await heroText(p)) === 153000, '家計の自由に使える額は 153,000円のまま（返済から外れたぶんを、上乗せに回したので）');
   await c.context.close();
@@ -617,7 +617,7 @@ async function payOffA(p) {
   const msg = await text('#modal .modal-text', p);
   ok((await text('#modal .modal-title', p)).includes('すべての会社を完済しました') && msg.includes('家計の「自由に使える額」は、返済と返済への上乗せがなくなったぶん、増えます'), `全部完済：家計の一言つき：${flat(msg)}`);
   await answer(true, p);
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('#today-card');
   // 収入25万 − 家賃7万 ＝ 18万円。返済も上乗せもなくなった
   ok((await heroText(p)) === 180000, '全部完済したあとの自由に使える額：180,000円');
@@ -694,9 +694,9 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   await answer(true, p);
   const left = await p.evaluate(() => ({ data: localStorage.getItem('kanzai-navi:data'), keys: Object.keys(localStorage).filter((k) => k.startsWith('kanzai-navi:')) }));
   ok(left.data === null && left.keys.length === 0, `消したあと、保存データは何も残らない（${left.keys.join(',') || '空'}）`);
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   ok((await text('.empty h2', p)).includes('収入と固定費を入れましょう'), '家計は空に戻る（今月）');
-  await p.click('[data-action="b-sub"][data-key="history"]');
+  await tab(p, 'history');
   ok((await text('.empty h2', p)).includes('収入と固定費を入れましょう') && (await p.locator('#hist-list').count()) === 0, '履歴も空に戻る');
 
   // 読み込み
@@ -710,9 +710,9 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   ok(msg.includes('今のデータ（会社 0社・記録 0件・家計（入っていません））は消えて、入れ替わります。'), '確認：今のデータ（空）');
   await answer(true, p);
   ok((await text('#toast', p)) === '読み込みました', 'トースト：読み込みました');
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   await p.waitForSelector('#today-card, #hist-list, .empty');
-  await p.click('[data-action="b-sub"][data-key="month"]');
+  await tab(p, 'month');
   await p.waitForSelector('#today-card');
   ok((await heroText(p)) === 172000 && (await statText(p, '使った額')) === '9,500円' && (await statText(p, '余り')) === '162,500円', '読み込んだあと：自由に使える額 172,000円・使った額 9,500円・余り 162,500円（元と同じ）');
   const restored = await stored(p);
@@ -722,7 +722,7 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   ok(canon(restoredBudget) === canon(originalBudget), '家計のデータが、元と完全に同じ（収入・固定費・変わる収入・上書き・出費・履歴・設定）');
   ok(restoredQuick.map((q) => q.label).join(',') === 'コンビニ,飲み物,夕飯,飲み会' && restoredQuick.every((q) => q.amount === null) && restoredZero.length === 0, '1タップの初期ボタン4つ（金額なし）・0円の日なし');
   ok(restored.plan.monthlyExtra === 5000 && restored.debts.length === 1 && restored.debts[0].name === 'テストA社', '借入・毎月の余剰金も戻る');
-  await p.click('[data-action="b-sub"][data-key="history"]');
+  await tab(p, 'history');
   await p.waitForSelector('#hist-list');
   ok((await rows(p).count()) === 15 && (await p.locator('#hist-chart .hs-col').count()) === 12, '履歴も戻る：15行・棒12本');
   ok(flat(await rowText(1, p)).includes('余り 70,000円'), '履歴の値も、そのまま（10月：余り 70,000円）');
@@ -745,14 +745,14 @@ step('バックアップ：書き出し → すべて消す → 読み込み →
   await answer(true, p);
   const s1 = await stored(p);
   ok(s1.debts.length === 1 && s1.debts[0].name === 'テスト旧形式社' && s1.budget.incomes.length === 0 && s1.budget.spends.length === 0 && Object.keys(s1.budget.snapshots).length === 0, '読み込むと、借入は入れ替わり、家計は空（初期値）になる');
-  await p.click('[data-tab="budget"]');
+  await tab(p, 'budget');
   ok((await text('.empty h2', p)).includes('収入と固定費を入れましょう'), '家計の画面も空の案内');
 
   // 壊れたファイル・別のアプリ・新しすぎる形式
   const before = canon((await stored(p)).debts);
   for (const [name, body, expect] of [
     ['broken', 'これはバックアップではありません', 'ファイルを読み取れませんでした'],
-    ['other', JSON.stringify({ app: 'other', data: {} }), '完済ナビのバックアップファイルではありません'],
+    ['other', JSON.stringify({ app: 'other', data: {} }), 'Finance のバックアップファイルではありません'],
     ['newer', JSON.stringify({ app: 'kanzai-navi', format: 4, data: {} }), '新しいバージョンで作られたファイルです'],
   ]) {
     const f = join(OUT, `backup-${name}.json`);
@@ -853,7 +853,7 @@ for (const [label, opts, width] of [['w393-light', {}, 393], ['w360-dark', { col
   ok(await noOverflow(p), `${label}：出費だけの今月も、横にはみ出さない`);
   await shot(`spend-only-month-${label}`, p, false);
   await p.click('.summary .note [data-action="b-sub"]');
-  ok((await p.getAttribute('.subtabs [data-key="items"]', 'aria-pressed')) === 'true', `${label}：「収支を入れる」で収支の画面へ`);
+  ok((await currentTab(p)) === 'items', `${label}：「収支を入れる」で収支の画面へ`);
   await c.context.close();
 }
 
@@ -914,7 +914,7 @@ for (const [label, opts] of [['w360-light', {}], ['w360-dark', { colorScheme: 'd
   await p.click('.breakdown summary');
   await check('今月（内訳・出費の一覧）');
   await shot(`long-month-${label}`, p, false);
-  await p.click('[data-action="b-sub"][data-key="items"]');
+  await tab(p, 'items');
   await check('収支');
   await shot(`long-items-${label}`, p, false);
   await p.click('[data-action="b-fixed-edit"][data-id="fix-1"]');
@@ -922,7 +922,7 @@ for (const [label, opts] of [['w360-light', {}], ['w360-dark', { colorScheme: 'd
   ok(await noOverflow(p), `${label}：固定費の編集シートも、横にはみ出さない`);
   await p.click('[data-action="close-sheet"]');
   await sheetClosed(p);
-  await p.click('[data-action="b-sub"][data-key="history"]');
+  await tab(p, 'history');
   await check('履歴');
   await c.context.close();
 }
@@ -933,18 +933,18 @@ step('アクセシビリティ：ボタンの名前・タップの大きさ44px�
   const p = c.page;
   await openApp(p, backupData(), 'month', '#today-card');
   await auditOk(p, '今月');
-  await p.click('[data-action="b-sub"][data-key="items"]');
+  await tab(p, 'items');
   await auditOk(p, '収支');
-  await p.click('[data-action="b-sub"][data-key="history"]');
+  await tab(p, 'history');
   await p.waitForSelector('#hist-list');
   await auditOk(p, '履歴');
-  await p.click('[data-action="b-sub"][data-key="month"]');
+  await tab(p, 'month');
   await p.click('[data-action="b-spend-add"]');
   await sheetOpen(p);
   await auditOk(p, '出費の記録シート');
   await p.click('[data-action="close-sheet"]');
   await sheetClosed(p);
-  await p.click('[data-action="b-sub"][data-key="items"]');
+  await tab(p, 'items');
   for (const [name, sel] of [['収入の編集シート', '[data-action="b-income-edit"]'], ['固定費の編集シート', '[data-action="b-fixed-edit"]'], ['貯金のシート', '[data-action="b-savings-edit"]'], ['給料日のシート', '[data-action="b-payday"]']]) {
     await p.locator(sel).first().click();
     await sheetOpen(p);
@@ -952,7 +952,7 @@ step('アクセシビリティ：ボタンの名前・タップの大きさ44px�
     await p.click('[data-action="close-sheet"]');
     await sheetClosed(p);
   }
-  await p.click('[data-tab="plan"]');
+  await tab(p, 'plan');
   await p.waitForSelector('#plan-guide-text');
   await auditOk(p, '提案（家計の目安つき）');
   await p.click('[data-action="open-settings"]');
@@ -998,7 +998,7 @@ step('もしも：最初の画面（変更なし）');
   const c = await newPage();
   const p = c.page;
   await wiOpenWith(p, whatifData());
-  ok((await p.locator('.subtabs [aria-pressed="true"]').innerText()) === 'もしも', 'もしもの小タブが選ばれている');
+  ok((await p.locator('.tabbar [aria-current="page"]').innerText()) === 'もしも', 'もしもの小タブが選ばれている');
   ok((await wiText(p, '.wi-intro')).includes('実際のデータは変わりません。ここで試した変更は保存されず、アプリを閉じると消えます'), `説明：${await wiText(p, '.wi-intro')}`);
   ok((await wiText(p, '#wi-result')).includes('下の「変更を足す」から'), '変更がないときの案内');
   ok((await p.locator('#wi-period').count()) === 0, '変更がなければ、結果の数字は出さない');
@@ -1078,10 +1078,10 @@ step('もしも：変更を重ねる（金額・オフ・仮の項目）と、�
   // 実データは変わらない
   ok(canon(await stored(p)) === original, '実際のデータ（保存されている値）は、何も変わっていない');
   // 別の小タブへ行って戻っても、試している変更は残る
-  await p.click('[data-action="b-sub"][data-key="month"]');
+  await tab(p, 'month');
   await p.waitForSelector('#today-card');
   ok((await heroText(p)) === 142000, '「今月」の自由に使える額は、元のまま（142,000円）');
-  await p.click('[data-action="b-sub"][data-key="whatif"]');
+  await tab(p, 'whatif');
   ok((await p.locator('.wi-change').count()) === 3, '小タブを行き来しても、試している変更は残る');
   // すべてやめる
   await p.click('[data-action="b-wi-clear"]');
@@ -1138,7 +1138,7 @@ step('もしも：返済への上乗せを変える（自由に使える額と�
   const c0 = await newPage();
   const p0 = c0.page;
   await openApp(p0, whatifData(), 'month', '#today-card');
-  await p0.click('[data-tab="plan"]');
+  await tab(p0, 'plan');
   await p0.waitForSelector('.reco .stat');
   const planStat = async () => ({ months: flat(await p0.locator('.reco .stat').nth(0).locator('.stat-value').innerText()), interest: flat(await p0.locator('.reco .stat').nth(1).locator('.stat-value').innerText()), when: flat(await p0.locator('.reco .stat').nth(0).locator('.stat-sub').innerText()) });
   const before = await planStat();
@@ -1242,12 +1242,12 @@ step('もしも：入力のエラー、Enter、項目が足りないとき、空
     await p.fill('#wa-amount', '3000');
   });
   ok((await p.locator('.wi-change').count()) === 1, 'サブスクの金額を変えてみる');
-  await p.click('[data-action="b-sub"][data-key="items"]');
+  await tab(p, 'items');
   await p.click('[data-action="b-fixed-edit"][data-id="fix-4"]');
   await sheetOpen(p);
   await p.click('[data-action="b-fixed-delete"]');
   await answer(true, p);
-  await p.click('[data-action="b-sub"][data-key="whatif"]');
+  await tab(p, 'whatif');
   ok((await p.locator('.wi-change').count()) === 0 && (await p.locator('#wi-period').count()) === 0, '実際にその項目を消したら、その項目の変更も（エラーにならず）消える');
   await c.context.close();
 }

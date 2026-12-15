@@ -113,8 +113,8 @@ export async function registerPasskey() {
   const cred = await navigator.credentials.create({
     publicKey: {
       challenge,
-      rp: { name: '完済ナビ' },
-      user: { id: random(16), name: '完済ナビのロック解除', displayName: '完済ナビのロック解除' },
+      rp: { name: 'Finance' }, // 2.0.0 で改名。すでに作ったパスキーの表示名は変わらないが、照合は rp.id なのでそのまま使える
+      user: { id: random(16), name: 'Finance のプラン', displayName: 'Finance のプラン' },
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 }, // ES256
         { type: 'public-key', alg: -257 }, // RS256

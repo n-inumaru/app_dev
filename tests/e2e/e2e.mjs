@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer, PREFIX } from './serve.mjs';
+import { tab, currentTab, currentVaultTab, inBudget } from './nav.mjs';
 
 const OUT = process.argv[2] || join(tmpdir(), 'kanzai-e2e', 'main');
 mkdirSync(OUT, { recursive: true });
@@ -58,6 +59,13 @@ const typePin = async (scope, pin) => {
 step('はじめて開く');
 await page.goto(BASE);
 await page.waitForSelector('#app:not([hidden])');
+ok((await currentTab(page)) === 'month' && (await text('#page-title')) === '今月', '起動すると家計の「今月」が開く');
+ok((await page.locator('.tabbar [data-tab]').allInnerTexts()).map((s) => s.trim()).join('・') === '今月・収支・履歴・もしも・プラン', '下のタブは「今月・収支・履歴・もしも・プラン」');
+ok((await page.title()) === 'Finance', 'ページの名前は Finance');
+ok((await page.locator('#vault-lock-btn').isHidden()), 'ロック未設定なので「ロックする」は出ない');
+await tab(page, 'vault');
+ok((await text('#page-title')) === 'プラン' && (await currentVaultTab(page)) === 'home', 'ロック未設定なら、プランはそのまま開く（小タブはホーム）');
+ok((await page.locator('[data-vtab]').allInnerTexts()).join('・') === 'ホーム・提案・予測・記録', 'プランの小タブは「ホーム・提案・予測・記録」');
 ok((await text('.empty h2')).includes('会社を登録'), '空の画面が出る');
 await shot('home-empty');
 
@@ -98,7 +106,7 @@ ok((await page.locator('.debt:not(.is-done)').count()) === 3, '会社のカー�
 await shot('home-3debts');
 
 step('提案：余剰金を入れる');
-await page.click('[data-tab="plan"]');
+await tab(page, 'plan');
 await page.fill('#plan-lump', '100000');
 await page.fill('#plan-extra', '1万');
 await page.waitForTimeout(100);
@@ -116,7 +124,7 @@ ok((await page.locator('.compare .is-rec').count()) === 1, '比較表におす�
 await shot('plan');
 
 step('予測：グラフ');
-await page.click('[data-tab="forecast"]');
+await tab(page, 'forecast');
 await page.waitForSelector('#chart svg');
 ok((await page.locator('#chart polyline').count()) === 3, '折れ線が3本');
 ok((await page.locator('.legend li').count()) === 3, '凡例が3つ');
@@ -134,7 +142,7 @@ await page.click('.table-view summary');
 ok((await page.locator('.data-table tbody tr').count()) > 1, '表で見る');
 
 step('記録：1件記録して、削除して元に戻す');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 await page.click('.debt:nth-of-type(1) [data-action="add-record"]');
 await page.waitForSelector('#record-form');
 ok((await page.inputValue('#r-amount')) === '15,000', '払った額に毎月の返済額が入っている');
@@ -144,24 +152,24 @@ await shot('record-form', false);
 await page.click('#record-form button[type="submit"]');
 await sheetClosed();
 ok((await text('.debt .debt-balance')).replace(/\s/g, '') === '492,500円', 'A社の残高が 492,500円に減る');
-await page.click('[data-tab="records"]');
+await tab(page, 'records');
 ok((await page.locator('.rec').count()) === 1, '記録が1件');
 await page.click('[data-action="delete-record"]');
 await answer(true);
 ok((await page.locator('.rec').count()) === 0, '記録を削除できる');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 ok((await text('.debt .debt-balance')).replace(/\s/g, '') === '500,000円', '削除すると残高が元に戻る');
 
 step('提案から一括返済を記録');
-await page.click('[data-tab="plan"]');
+await tab(page, 'plan');
 await page.click('[data-action="record-lump"]');
 await answer(true);
 ok((await page.inputValue('#plan-lump')) === '', '今ある余剰金が0円に戻る');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 ok((await text('.debt .debt-balance')).replace(/\s/g, '') === '400,000円', 'A社の残高が 400,000円');
 
 step('今月分をまとめて記録');
-await page.click('[data-tab="records"]');
+await tab(page, 'records');
 await page.click('[data-action="bulk-record"]');
 await page.waitForSelector('#bulk-form');
 const bulkVals = await page.locator('[data-bulk]').evaluateAll((els) => els.map((e) => e.value));
@@ -173,7 +181,7 @@ ok((await page.locator('.rec').count()) === 4, '記録が合計4件（一括1件
 await shot('records');
 
 step('完済のお祝いと、浮いたお金の確認');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 await page.click('.debt:nth-of-type(3) [data-action="add-record"]');
 await page.waitForSelector('#record-form');
 await page.click('[data-rtype="extra"]');
@@ -185,9 +193,9 @@ await modalOpen();
 ok((await text('#modal .modal-title')).includes('テストC社 を完済しました'), 'お祝いのダイアログが出る');
 await shot('celebrate', false);
 await answer(true);
-await page.click('[data-tab="plan"]');
+await tab(page, 'plan');
 ok((await page.inputValue('#plan-extra')) === '15,000', '毎月の余剰金が 10,000円 → 15,000円 に増える');
-await page.click('[data-tab="home"]');
+await tab(page, 'home');
 ok((await page.locator('.debt.is-done').count()) === 1, '完済したカードが出る');
 
 step('ロック：パスコードと指紋・顔認証（仮想の認証器）');
@@ -216,67 +224,161 @@ const lockSaved = await page.evaluate(() => JSON.parse(localStorage.getItem('kan
 ok(lockSaved.hash && !JSON.stringify(lockSaved).includes('1234'), 'パスコードはそのまま保存されていない');
 ok(lockSaved.passkey.alg === -7 && !!lockSaved.passkey.publicKey, '公開鍵（ES256）を保存した');
 await shot('settings-locked', false);
+await page.click('[data-action="close-sheet"]');
+await sheetClosed();
+ok(await page.locator('#vault-lock-btn').isVisible(), 'ロックを設定した直後も、プランは開いたまま（右上に「ロックする」が出る）');
+{
+  const b = await page.locator('#vault-lock-btn').boundingBox();
+  ok(b.height >= 44 && (await page.locator('#vault-lock-btn').innerText()).trim() === 'ロックする', `「ロックする」は文字つきで、タップの大きさ44px以上（${Math.round(b.height)}px）`);
+}
 
-step('開き直すと、指紋・顔認証で自動で解除される');
-// ロック画面が出てから、指紋・顔認証を呼ぶまでの時間を測る仕掛け（以前は、固定で0.3秒待っていた）
+step('開き直すと、家計はロックなしで開き、プランを押すと指紋・顔認証で開く');
+// 「プラン」を押してから、指紋・顔認証を呼ぶまでの時間と、呼んだ回数を測る仕掛け
 await page.addInitScript(() => {
-  const t = (window.__lockTiming = {});
+  const t = (window.__lockTiming = { calls: 0 });
   const orig = navigator.credentials.get.bind(navigator.credentials);
   navigator.credentials.get = (...a) => {
+    t.calls += 1;
     t.getCalled ??= performance.now();
     return orig(...a);
   };
-  document.addEventListener('DOMContentLoaded', () => {
-    const lock = document.getElementById('lock');
-    const check = () => {
-      if (!lock.hidden && t.lockShown === undefined) t.lockShown = performance.now();
-    };
-    new MutationObserver(check).observe(lock, { attributes: true, attributeFilter: ['hidden'] });
-    check();
-  });
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (e.target.closest?.('.tabbar [data-tab="vault"]')) t.tapped ??= performance.now();
+    },
+    true,
+  );
 });
 await page.reload();
 await page.waitForSelector('#app:not([hidden])', { timeout: 8000 });
-ok(true, 'パスキーで解除できた（署名の検証も通過）');
+await page.waitForTimeout(500);
+ok((await currentTab(page)) === 'month', '起動すると、ロックなしで家計の「今月」が開く（最後にプランを開いていても）');
+ok((await page.evaluate(() => window.__lockTiming.calls)) === 0, '起動しただけでは、指紋・顔認証を呼ばない');
+ok((await page.locator('#view .debt, #view .vault-lock').count()) === 0, '家計の画面に、プランの中身もロックの欄も出ていない');
+ok((await page.locator('#lock').count()) === 0, '全画面のロック（#lock）はもうない');
+
+step('ロック中の設定：プランにかかわる節は出ない');
+await page.click('[data-action="open-settings"]');
+await page.waitForSelector('#settings-root');
+{
+  const has = async (sel) => (await page.locator(`#settings-root ${sel}`).count()) > 0;
+  ok(await has('#nt-settings'), '夜の通知の節は出る');
+  ok(await has('#settings-budget-calc'), '家計の計算についての節は出る');
+  ok((await text('#settings-root .version')).startsWith('Finance v'), '版表示は「Finance v…」');
+  ok(!(await has('#settings-lock')) && !(await has('[data-action="lock-off"]')), 'ロックの節は出ない');
+  ok(!(await has('#settings-backup')) && !(await has('[data-action="export"]')) && !(await has('[data-action="import"]')), 'バックアップの書き出し・読み込みは出ない');
+  ok(!(await has('[data-action="wipe"]')) && !(await has('[data-action="h-since-edit"]')) && !(await has('[data-action="h-order"]')), '「すべて消す」・借り直しの記録・返す順番は出ない');
+  ok(!(await text('#settings-root')).includes('隠れて'), '隠れている節があることは書かない');
+}
+await shot('settings-while-locked', false);
+await page.click('[data-action="close-sheet"]');
+await sheetClosed();
+// ロック中に、プランの操作を直接呼んでも動かない（念のため）
+await page.evaluate(() => {
+  const b = document.createElement('button');
+  b.dataset.action = 'export';
+  b.id = 'fake-export';
+  document.body.append(b);
+});
+{
+  let downloaded = false;
+  const onDl = () => (downloaded = true);
+  page.on('download', onDl);
+  await page.click('#fake-export');
+  await page.waitForTimeout(400);
+  page.off('download', onDl);
+  ok(!downloaded, 'ロック中は、バックアップの書き出しを押されても書き出さない');
+  await page.evaluate(() => document.getElementById('fake-export').remove());
+}
+
+await tab(page, 'vault');
+await page.waitForSelector('[data-vtab]', { timeout: 8000 });
+ok(true, 'パスキーで開けた（署名の検証も通過）');
 {
   const t = await page.evaluate(() => window.__lockTiming);
-  const gap = t.getCalled - t.lockShown;
-  ok(Number.isFinite(gap) && gap < 150, `ロック画面が出てから、指紋・顔認証を呼ぶまで ${Math.round(gap)}ms（150ms未満。固定の待ち時間を入れていない）`);
+  const gap = t.getCalled - t.tapped;
+  ok(Number.isFinite(gap) && gap < 150, `「プラン」を押してから、指紋・顔認証を呼ぶまで ${Math.round(gap)}ms（150ms未満。固定の待ち時間を入れていない）`);
 }
-for (let i = 0; i < 5; i++) {
-  await page.reload();
-  await page.waitForSelector('#app:not([hidden])', { timeout: 8000 });
-}
-ok(true, 'さらに5回、パスキーで解除できた（署名の形式の違いにも対応）');
+ok((await currentVaultTab(page)) === 'home' && (await page.locator('.debt').count()) === 3, '解除すると、プランの最後の小タブ（ホーム）が開く');
+await tab(page, 'month');
+await tab(page, 'plan');
+await tab(page, 'items');
+await tab(page, 'vault');
+ok((await currentVaultTab(page)) === 'plan' && (await page.evaluate(() => window.__lockTiming.calls)) === 1, '一度解除したら、家計とプランを行き来しても、もう聞かれない');
 
-step('指紋が通らないときは、パスコードで解除');
+step('プランを開いているときだけ、切り替え画面に中身を映さない（covered）');
+const setVisibility = (state) =>
+  page.evaluate((s) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+await setVisibility('hidden');
+ok(await page.evaluate(() => document.body.classList.contains('covered')), 'プランを開いたまま離れると、隠す');
+await setVisibility('visible');
+ok(!(await page.evaluate(() => document.body.classList.contains('covered'))), '戻ると、隠すのをやめる');
+ok((await currentVaultTab(page)) === 'plan' && (await page.locator('.vault-lock').count()) === 0, '離れて戻っても、再ロックしない（解除は終了まで）');
+await tab(page, 'month');
+await setVisibility('hidden');
+ok(!(await page.evaluate(() => document.body.classList.contains('covered'))), '家計を開いているときは、隠さない');
+await setVisibility('visible');
+
+step('「ロックする」で、すぐロックに戻す');
+await tab(page, 'vault');
+await page.click('#vault-lock-btn');
+await page.waitForSelector('.vault-lock');
+await page.waitForTimeout(600);
+ok((await page.locator('[data-vtab]').count()) === 0 && (await page.locator('.debt').count()) === 0, 'プランの中身が消え、ロックの欄になる');
+ok((await page.evaluate(() => window.__lockTiming.calls)) === 1, '「ロックする」の直後は、指紋・顔認証を自動で呼ばない');
+ok(await page.locator('#vault-lock-btn').isHidden(), '「ロックする」は消える');
+ok(await page.locator('.tabbar').isVisible(), 'ロック中も下のタブは見えている');
+await tab(page, 'vault'); // もう一度押すと、指紋・顔認証を呼ぶ
+await page.waitForSelector('[data-vtab]', { timeout: 8000 });
+ok((await currentVaultTab(page)) === 'plan', 'もう一度「プラン」を押すと、指紋・顔認証で開く');
+
+step('指紋が通らないときは、パスコードで開く');
 await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: false });
 await page.reload();
-await page.waitForSelector('#lock:not([hidden])');
-await page.waitForTimeout(1200);
-ok(await page.locator('#app').isHidden(), '本人確認できないと、ロックのまま');
-ok((await page.locator('#view').innerHTML()) === '', 'ロック中は中身が画面に描かれていない');
-await shot('lock-screen', false);
-await typePin('#lock', '0000');
-await page.waitForFunction(() => document.querySelector('#lock .pin-message')?.textContent.includes('違います'));
-ok(true, '違うパスコードはエラー');
-await typePin('#lock', '1234');
 await page.waitForSelector('#app:not([hidden])');
-ok(true, '正しいパスコードで解除');
+await tab(page, 'vault');
+await page.waitForSelector('.vault-lock');
+await page.waitForTimeout(1200);
+ok((await page.locator('[data-vtab]').count()) === 0, '本人確認できないと、ロックのまま');
+ok((await page.locator('#view .debt, #view .card').count()) === 0, 'ロック中はプランの中身が画面に描かれていない');
+ok((await text('.vault-lock .lock-title')) === 'プラン' && (await text('.vault-lock .lock-sub')).includes('指紋・顔認証か、パスコードで開きます'), 'ロックの欄の文');
+ok((await text('#page-title')) === 'プラン', '画面の上は「プラン」');
+await shot('lock-screen', false);
+await typePin('.vault-lock', '0000');
+await page.waitForFunction(() => document.querySelector('.vault-lock .pin-message')?.textContent.includes('違います'));
+ok(true, '違うパスコードはエラー');
+// 家計へ移ったら、数字キーのキーボード受付は外れる
+await tab(page, 'month');
+await page.keyboard.type('1234');
+await page.waitForTimeout(300);
+await tab(page, 'vault');
+await page.waitForSelector('.vault-lock');
+ok((await page.locator('[data-vtab]').count()) === 0 && (await page.locator('.vault-lock .pin-dots span.filled').count()) === 0, '家計を開いている間のキーボード入力では、開かない');
+await typePin('.vault-lock', '1234');
+await page.waitForSelector('[data-vtab]');
+ok(true, '正しいパスコードで開く');
 
 step('5回間違えると30秒待ち');
 await page.reload();
-await page.waitForSelector('#lock:not([hidden])');
+await page.waitForSelector('#app:not([hidden])');
+await tab(page, 'vault');
+await page.waitForSelector('.vault-lock');
 await page.waitForTimeout(800);
 for (let i = 0; i < 5; i++) {
-  await typePin('#lock', '0000');
-  await page.waitForFunction(() => document.querySelectorAll('#lock .pin-dots span.filled').length === 0);
+  await typePin('.vault-lock', '0000');
+  await page.waitForFunction(() => document.querySelectorAll('.vault-lock .pin-dots span.filled').length === 0);
 }
-await page.waitForFunction(() => document.querySelector('#lock .pin-message')?.textContent.includes('秒待って'));
+await page.waitForFunction(() => document.querySelector('.vault-lock .pin-message')?.textContent.includes('秒待って'));
 ok(true, '待ちのメッセージが出る');
 await page.reload();
-await page.waitForSelector('#lock:not([hidden])');
-ok((await text('#lock .pin-message')).includes('秒待って'), '開き直しても待ちは続く');
+await page.waitForSelector('#app:not([hidden])');
+await tab(page, 'vault');
+await page.waitForSelector('.vault-lock');
+ok((await text('.vault-lock .pin-message')).includes('秒待って'), '開き直しても待ちは続く');
 await page.evaluate(() => {
   const l = JSON.parse(localStorage.getItem('kanzai-navi:lock'));
   l.lockedUntil = 0;
@@ -284,10 +386,12 @@ await page.evaluate(() => {
   localStorage.setItem('kanzai-navi:lock', JSON.stringify(l));
 });
 await page.reload();
-await page.waitForSelector('#lock:not([hidden])');
-await page.waitForTimeout(800);
-await typePin('#lock', '1234');
 await page.waitForSelector('#app:not([hidden])');
+await tab(page, 'vault');
+await page.waitForSelector('.vault-lock');
+await page.waitForTimeout(800);
+await typePin('.vault-lock', '1234');
+await page.waitForSelector('[data-vtab]');
 await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified: true });
 
 step('バックアップの書き出し');
@@ -307,11 +411,15 @@ await page.click('[data-action="wipe"]');
 await answer(true);
 await page.waitForSelector('.empty');
 ok((await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kanzai-navi:')).length)) === 0, 'データが全部消えた');
+ok((await currentTab(page)) === 'month' && (await page.locator('#vault-lock-btn').isHidden()), '消したあとは家計の「今月」が開き、プランは閉じている');
+await tab(page, 'vault');
+ok((await currentVaultTab(page)) === 'home' && (await page.locator('.vault-lock').count()) === 0, 'ロックも消えたので、プランを押すとそのまま開く（ホーム）');
 await page.setInputFiles('#import-file', backupPath);
 await modalOpen();
 ok((await text('#modal .modal-text')).includes('会社 3社・記録 5件'), '読み込む前に件数を確認できる');
 await answer(true);
 ok((await page.locator('.debt').count()) === 3, '読み込んで元に戻った');
+ok((await page.evaluate(() => localStorage.getItem('kanzai-navi:lock'))) === null, 'ロックの設定は戻らない');
 await page.setInputFiles('#import-file', { name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') });
 await modalOpen();
 ok((await text('#modal .modal-text')).includes('バックアップファイルではありません'), '違うファイルは読み込まない');
@@ -325,6 +433,7 @@ ok(await page.evaluate(() => !!navigator.serviceWorker.controller), 'サービ�
 await context.setOffline(true);
 await page.reload();
 await page.waitForSelector('#app:not([hidden])');
+await tab(page, 'home');
 ok((await page.locator('.debt').count()) === 3, 'オフラインでも開けて、データも見える');
 await context.setOffline(false);
 
@@ -359,14 +468,18 @@ await dp.evaluate((b) => {
   localStorage.setItem('kanzai-navi:data', JSON.stringify(b.data));
 }, backup);
 await dp.reload();
+await dp.waitForSelector('#app:not([hidden])');
+await dp.waitForTimeout(300);
+await dp.screenshot({ path: `${OUT}/89-dark-month.png`, fullPage: true });
+await tab(dp, 'home');
 await dp.waitForSelector('.debt');
 await dp.waitForTimeout(300);
 await dp.screenshot({ path: `${OUT}/90-dark-home.png`, fullPage: true });
-await dp.click('[data-tab="plan"]');
+await tab(dp, 'plan');
 await dp.fill('#plan-lump', '50000');
 await dp.waitForTimeout(300);
 await dp.screenshot({ path: `${OUT}/91-dark-plan.png`, fullPage: true });
-await dp.click('[data-tab="forecast"]');
+await tab(dp, 'forecast');
 await dp.waitForSelector('#chart svg');
 await dp.waitForTimeout(300);
 await dp.screenshot({ path: `${OUT}/92-dark-forecast.png`, fullPage: true });
