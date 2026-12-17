@@ -45,6 +45,7 @@ import { createBonusView } from './bonus-view.js';
 import { extraGuide, isBudgetEmpty } from './budget.js';
 import { parseISO } from './dates.js';
 import * as notify from './notify.js';
+import * as drive from './drive-backup.js';
 import {
   setupDialogs,
   openSheet,
@@ -60,7 +61,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 const APP_NAME = 'Finance';
 // 下のタブ：家計の4つ（ロックなし）と「プラン」（内部名 vault。借金の画面をまとめて、ここに入るときだけロック）
 const TITLES = { month: '今月', items: '収支', history: '履歴', whatif: 'もしも', vault: 'プラン' };
@@ -146,6 +147,9 @@ function ensureHabitSince() {
  * ホーム画面のアイコンの長押しメニュー「出費を記録」（./?open=spend）から開いたとき：家計の「今月」を開く（家計にロックはないので、すぐ）。
  * URL の ?open=spend は、起動時に覚えて消す（読み込み直しのたびに開かないように）
  */
+// Drive の認可（試験）から戻ってきたとき：URL の # からトークンを読んで、すぐ URL から消す（下の ?open= の処理より先に。設計書 drive-backup-design.md「2」）
+const driveReturn = drive.takeAuthResponse();
+
 let launchTarget = new URLSearchParams(location.search).get('open');
 if (launchTarget) history.replaceState(null, '', location.pathname + location.hash);
 
@@ -1337,6 +1341,10 @@ async function openSettings() {
           <button type="button" class="btn" data-action="import">${icon('upload')}ファイルから読み込む</button>
         </div>
         <p class="hint">書き出したファイルは暗号化されません。人に見られない場所に保存してください。機種変更のときは、このファイルを新しいスマホで読み込みます。</p>
+        <div class="btn-col">
+          <button type="button" class="btn" data-action="drive-test">${icon('upload')}Drive につなぐ（試験）</button>
+        </div>
+        <p class="hint">Google の画面で許可すると、このアプリに戻ってきて、Google Drive にテスト用の小さなファイルを1つ作ります（中身にデータは入りません）。ロックを設定しているときは、戻るとプランはロックに戻ります。</p>
       </section>
       ${notifyHtml(nt)}
       ${homeScreen}
@@ -1951,6 +1959,9 @@ async function onClick(e) {
     case 'import':
       $('#import-file').click();
       break;
+    case 'drive-test':
+      drive.startAuth();
+      break;
     case 'wipe':
       confirmWipe();
       break;
@@ -2156,6 +2167,35 @@ function init() {
   // 起動はいつも家計側で、ロックなし（プランは、押したときにロックの欄を出す）
   $('#app').hidden = false;
   render();
+  if (driveReturn) finishDriveTest(driveReturn);
+}
+
+/**
+ * Drive の認可（試験）から戻ったあと（フェーズ0。設計書 drive-backup-design.md「3」のリスクの確認）：
+ * うまく戻れたら、Drive にテスト用の小さなファイルを1つ作って、結果をトーストで出す。
+ * アプリの画面で戻ったか、ブラウザのタブで戻ったかも出す（実機で確かめるため）
+ */
+async function finishDriveTest(res) {
+  const where = matchMedia('(display-mode: standalone)').matches ? 'アプリの画面で戻りました' : 'ブラウザのタブで戻りました';
+  if (!res.ok) {
+    const why = {
+      denied: 'Google の画面で許可されませんでした',
+      'no-state': '戻ってきましたが、始めたときの記録が見つかりませんでした（別の画面で開いた可能性があります）',
+      state: '戻ってきた情報が、始めたときと一致しませんでした',
+      expired: '始めてから時間がたちすぎました',
+      'no-token': 'Google から許可の情報が届きませんでした',
+    }[res.reason] || `Google の画面でエラーになりました（${res.error || res.reason}）`;
+    toast(`Drive の試験：${why}。${where}`, 8000);
+    return;
+  }
+  toast(`Drive につながりました。テスト用のファイルを作っています…（${where}）`, 8000);
+  try {
+    const file = await drive.createTestFile();
+    toast(`Drive にテスト用のファイル「${file.name}」を作りました。${where}`, 8000);
+  } catch (e) {
+    console.warn('drive test', e);
+    toast(`Drive につながりましたが、ファイルを作れませんでした（${e?.message || e}）。${where}`, 8000);
+  }
 }
 
 init();
