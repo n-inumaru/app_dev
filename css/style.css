@@ -1767,6 +1767,7 @@ details[open] > summary::before {
   gap: 4px 8px;
   width: 100%;
   min-height: 56px;
+  padding: 8px 16px;
   padding: 10px 0;
   border: 0;
   border-top: 1px solid var(--grid);
@@ -2871,6 +2872,7 @@ dialog::backdrop {
   gap: 2px;
   min-width: 0;
   min-height: 56px;
+  padding: 8px 16px;
   padding: 8px 12px;
   border: 1px solid var(--axis);
   border-radius: 12px;
@@ -3565,4 +3567,53 @@ dialog::backdrop {
 
 .debt.is-done .debt-actions .btn {
   min-height: 44px;
+}
+
+/* ---- Google Drive への自動バックアップ（docs/drive-backup-design.md） ---- */
+.set-drive {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.set-drive .set-row {
+  gap: 12px;
+}
+
+.set-drive .set-row > span:first-child {
+  min-width: 0;
+}
+
+.set-drive .tag {
+  flex-shrink: 0;
+}
+
+.drive-restore h2 {
+  margin: 0 0 6px;
+  font-size: 17px;
+}
+
+.drive-restore p {
+  margin: 0 0 12px;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.drive-pick {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 56px;
+  padding: 8px 16px;
+  text-align: left;
+}
+
+.drive-pick-date {
+  font-weight: 700;
+}
+
+.drive-pick-time {
+  color: var(--muted);
+  font-size: 12px;
 }

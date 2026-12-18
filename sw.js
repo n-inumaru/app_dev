@@ -2,7 +2,7 @@
 // ファイルを変えたら VERSION を上げること（上げないと、スマホに古いファイルが残る）。
 // 夜のプッシュ通知（push・notificationclick）もここで受ける（設計書 docs/habit-design.md の「3.7」）。
 
-const VERSION = '2.0.2';
+const VERSION = '2.1.0';
 const CACHE = `kanzai-navi-${VERSION}`;
 const ASSETS = [
   './',

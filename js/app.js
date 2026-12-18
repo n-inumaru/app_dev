@@ -29,6 +29,7 @@ import {
   getFlag,
   setFlag,
   setPref,
+  getPref,
   migrateTabPrefs,
   BUDGET_TABS,
   VAULT_TABS,
@@ -61,7 +62,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '2.0.2';
+const APP_VERSION = '2.1.0';
 const APP_NAME = 'Finance';
 // 下のタブ：家計の4つ（ロックなし）と「プラン」（内部名 vault。借金の画面をまとめて、ここに入るときだけロック）
 const TITLES = { month: '今月', items: '収支', history: '履歴', whatif: 'もしも', vault: 'プラン' };
@@ -147,11 +148,13 @@ function ensureHabitSince() {
  * ホーム画面のアイコンの長押しメニュー「出費を記録」（./?open=spend）から開いたとき：家計の「今月」を開く（家計にロックはないので、すぐ）。
  * URL の ?open=spend は、起動時に覚えて消す（読み込み直しのたびに開かないように）
  */
-// Drive の認可（試験）から戻ってきたとき：URL の # からトークンを読んで、すぐ URL から消す（下の ?open= の処理より先に。設計書 drive-backup-design.md「2」）
+// Drive の認可から戻ってきたとき：URL の # からトークンを読んで、すぐ URL から消す（下の ?open= の処理より先に。設計書 drive-backup-design.md「2」）
 const driveReturn = drive.takeAuthResponse();
 
 let launchTarget = new URLSearchParams(location.search).get('open');
 if (launchTarget) history.replaceState(null, '', location.pathname + location.hash);
+// 「出費を記録」（通知・長押しメニュー）から開いたときは、その起動では Drive の自動の保存で Google へ移らない（戻り先に ?open=spend が残らず、出費の記録を開く意図が消えるため）
+const launchedForSpend = launchTarget === 'spend';
 
 function applyLaunchTarget() {
   if (launchTarget !== 'spend') return;
@@ -182,7 +185,7 @@ function render() {
   if (!inVault) {
     budgetView.closePeriods(); // 終わった期間の結果を確定する
     budgetView.setSub(ui.tab);
-    view.innerHTML = budgetView.html();
+    view.innerHTML = driveRestoreCard() + driveSaveCard() + budgetView.html();
     budgetView.afterRender();
     return;
   }
@@ -248,6 +251,7 @@ function goTo(target) {
 
 function needsBackupReminder() {
   if (!data.debts.length) return false;
+  if (data.meta.driveConnected) return false; // Drive につないでいるときは、Drive の案内（needsDriveSave）だけを出す
   const now = Date.now();
   const DAY = 86400000;
   const last = data.meta.lastBackupAt ? Date.parse(data.meta.lastBackupAt) : null;
@@ -272,6 +276,20 @@ function homeBanners() {
         <div class="banner-actions">
           <button type="button" class="btn btn-sm btn-primary" data-action="install">追加する</button>
           <button type="button" class="btn btn-sm btn-ghost" data-action="dismiss-install">閉じる</button>
+        </div>
+      </div>
+    </section>`;
+  }
+  if (needsDriveSave()) {
+    const lastDrive = data.meta.lastDriveBackupAt;
+    html += `
+    <section class="banner" id="drive-save-banner">
+      ${icon('upload')}
+      <div class="banner-body">
+        <strong>今日の分を Drive に保存しましょう</strong>
+        <span>${driveSaveText(lastDrive)}</span>
+        <div class="banner-actions">
+          <button type="button" class="btn btn-sm btn-primary" data-action="drive-save">${icon('upload')}Drive に保存</button>
         </div>
       </div>
     </section>`;
@@ -302,7 +320,7 @@ function viewHome() {
       <h2>まずは会社を登録しましょう</h2>
       <p>借りている会社ごとに、残高・年利・毎月の返済額を入れると、完済の時期と、余剰金の効率のよい返し方がわかります。</p>
       <button type="button" class="btn btn-primary btn-block" data-action="add-debt">${icon('plus')}会社を追加</button>
-      <p class="hint">データはこのスマホの中だけに保存され、外部には送られません。</p>
+      <p class="hint">データはこのスマホの中に保存されます。外部に送るのは、設定で Google Drive への自動保存をオンにしたときだけです。</p>
     </section>`;
   }
 
@@ -1285,6 +1303,7 @@ async function openSettings() {
   const last = data.meta.lastBackupAt;
   const standalone = matchMedia('(display-mode: standalone)').matches;
   const nt = await notify.status();
+  const persisted = await storagePersisted();
   let lockHtml;
   if (st.enabled) {
     let pk;
@@ -1341,10 +1360,7 @@ async function openSettings() {
           <button type="button" class="btn" data-action="import">${icon('upload')}ファイルから読み込む</button>
         </div>
         <p class="hint">書き出したファイルは暗号化されません。人に見られない場所に保存してください。機種変更のときは、このファイルを新しいスマホで読み込みます。</p>
-        <div class="btn-col">
-          <button type="button" class="btn" data-action="drive-test">${icon('upload')}Drive につなぐ（試験）</button>
-        </div>
-        <p class="hint">Google の画面で許可すると、このアプリに戻ってきて、Google Drive にテスト用の小さなファイルを1つ作ります（中身にデータは入りません）。ロックを設定しているときは、戻るとプランはロックに戻ります。</p>
+        ${driveSettingsHtml(persisted)}
       </section>
       ${notifyHtml(nt)}
       ${homeScreen}
@@ -1364,7 +1380,7 @@ async function openSettings() {
       ${budgetCalcHtml()}
       <section class="set-sec" id="settings-data">
         <h3 class="set-title">${icon('trash')}データ</h3>
-        <p class="set-text">データはこのスマホのブラウザの中だけに保存され、外部には送られません（夜の通知を使うときも、外に出るのは通知の送り先の情報だけです）。</p>
+        <p class="set-text">データはこのスマホのブラウザの中に保存されます。外部に送るのは、Google Drive への自動保存をオンにしたとき（あなたの Drive の「Finance バックアップ」フォルダーへ）だけです。夜の通知を使うときも、外に出るのは通知の送り先の情報だけです。</p>
         <button type="button" class="btn btn-danger btn-block" data-action="wipe">すべてのデータを消す</button>
       </section>
       <p class="version">${APP_NAME} v${APP_VERSION}</p>
@@ -1636,10 +1652,32 @@ async function importBackup(file) {
     await alertDialog({ title: '読み込めませんでした', message: e.message });
     return;
   }
+  const { lines, danger } = replaceLines(parsed, parsed.exportedAt ? `${dateText(parsed.exportedAt)}に書き出したファイルです。` : '');
+  const ok = await confirmDialog({
+    title: 'バックアップを読み込みますか？',
+    message: lines.join('\n'),
+    okLabel: '読み込む',
+    danger,
+  });
+  if (!ok || !vaultUnlocked()) return;
+  const next = parsed.data;
+  next.meta.lastBackupAt = parsed.exportedAt || data.meta.lastBackupAt;
+  // Drive につないでいるかは、ファイルの読み込みでは変えない
+  next.meta.lastDriveBackupAt = data.meta.lastDriveBackupAt;
+  next.meta.driveConnected = data.meta.driveConnected;
+  replaceData(next);
+  toast('読み込みました');
+}
+
+/**
+ * バックアップで入れ替えるときの確認の文（会社・記録・家計・借り直し・ボーナスの件数）。プランを開ける状態のときだけ使う。
+ * first：1行目（いつのバックアップか）
+ */
+function replaceLines(parsed, first) {
   const next = parsed.data;
   const budgetNow = budgetCountText(data.budget);
   const lines = [
-    parsed.exportedAt ? `${dateText(parsed.exportedAt)}に書き出したファイルです。` : '',
+    first,
     `会社 ${next.debts.length}社・記録 ${next.records.length}件${parsed.format >= 2 ? `・家計（${budgetCountText(next.budget)}）` : ''}を読み込みます。`,
     `今のデータ（会社 ${data.debts.length}社・記録 ${data.records.length}件・家計（${budgetNow}））は消えて、入れ替わります。`,
   ];
@@ -1652,20 +1690,307 @@ async function importBackup(file) {
   if (parsed.format < 3 && data.borrows.length) lines.push('このファイルは古い形式で、借り直しの記録が入っていません。読み込むと、今の借り直しの記録は空になります。');
   // format 1 のファイルには家計が入っていない。読み込むと、今の家計も空になる
   if (parsed.format < 2 && budgetNow !== BUDGET_EMPTY_TEXT) lines.push('このファイルは古い形式で、家計のデータが入っていません。読み込むと、今の家計は空になります。');
-  const ok = await confirmDialog({
-    title: 'バックアップを読み込みますか？',
-    message: lines.filter(Boolean).join('\n'),
-    okLabel: '読み込む',
-    danger: data.debts.length > 0 || budgetNow !== BUDGET_EMPTY_TEXT || data.borrows.length > 0,
-  });
-  if (!ok || !vaultUnlocked()) return;
-  next.meta.lastBackupAt = parsed.exportedAt || data.meta.lastBackupAt;
+  return { lines: lines.filter(Boolean), danger: data.debts.length > 0 || budgetNow !== BUDGET_EMPTY_TEXT || data.borrows.length > 0 };
+}
+
+/** データを入れ替えて保存し、描き直す（ファイルの読み込み・Drive から戻す） */
+function replaceData(next) {
   data = next;
   ui.recordFilter = 'all';
   persist();
   closeSheet();
   render();
-  toast('読み込みました');
+}
+
+// =====================================================================
+// Google Drive への自動バックアップ（設計書 docs/drive-backup-design.md「4」）
+// 文言は「Finance のバックアップ」。家計側に出るもの（空の画面のカード・トースト・戻す一覧）に、借金の語を書かない
+// =====================================================================
+
+/** 日時の表示（「2026年12月18日 9:05」） */
+function dateTimeText(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${dateText(iso)} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** ブラウザが自動で消さない設定（navigator.storage.persisted()）か。true・false・null（わからない） */
+async function storagePersisted() {
+  try {
+    return navigator.storage?.persisted ? await navigator.storage.persisted() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drive へ保存する時期か（1日1回。つないでいて、データがあり、今日〔端末の暦日〕はまだ保存していない） */
+const driveSaveDue = () => data.meta.driveConnected && !drive.isEmptyData(data) && drive.isSaveDue(data.meta.lastDriveBackupAt);
+/** 今日、自動で Google へ移るのを試したか（同じ日に2回は移らない＝読み直しのくり返しを防ぐ。localStorage の kanzai-navi:drive-auto に日付） */
+const autoTriedToday = () => getPref('drive-auto') === drive.localDate();
+/** 戻ってきて保存している途中（「Drive に保存」をちらっと出さないため） */
+let drivePending = false;
+let driveBusy = false;
+/**
+ * 「Drive に保存」のボタン（家計の「今月」のカード・プランのホームの案内）を出すか：
+ * 今日の保存がまだで、自動を試したあと（失敗・Google の画面が要る）か、圏外のとき
+ */
+const needsDriveSave = () => driveSaveDue() && !drivePending && !driveBusy && (autoTriedToday() || !navigator.onLine);
+/** ボタンの説明（家計側にも出る。借金の語を書かない） */
+const driveSaveText = (lastAt) =>
+  `${navigator.onLine ? '' : '圏外のようです。電波のよいところで押してください。'}最後の保存：${lastAt ? dateTimeText(lastAt) : 'まだありません'}。押すと Google の画面が出て、戻ったら保存します。`;
+/** 自動で Google の認可（画面を出さない prompt=none）へ移ってよいか */
+const canAutoDrive = () => driveSaveDue() && navigator.onLine && !autoTriedToday() && !drive.hasToken();
+
+/** 1日1回の自動の保存：試した日を先に記録してから（くり返し防止）、画面を出さない認可へ移る。戻ったら保存する */
+function autoDriveStart() {
+  setPref('drive-auto', drive.localDate());
+  drive.startAuth('save', { silent: true });
+}
+
+/** 家計の「今月」の上に出す「Drive に保存」のカード（Finance のバックアップ。借金の語を書かない） */
+function driveSaveCard() {
+  if (ui.tab !== 'month' || !needsDriveSave()) return '';
+  return `
+    <section class="banner" id="drive-save-card">
+      ${icon('upload')}
+      <div class="banner-body">
+        <strong>今日の Finance のバックアップがまだです</strong>
+        <span>${driveSaveText(data.meta.lastDriveBackupAt)}</span>
+        <div class="banner-actions">
+          <button type="button" class="btn btn-sm btn-primary" data-action="drive-save">${icon('upload')}Drive に保存</button>
+        </div>
+      </div>
+    </section>`;
+}
+/** Drive から戻してよいか：データが空（失うものがない）か、プランを開ける状態 */
+const canDriveRestore = () => drive.isEmptyData(data) || vaultUnlocked();
+
+const DRIVE_FAIL = {
+  denied: 'Google の画面で許可されませんでした',
+  'no-state': '戻ってきましたが、始めたときの記録が見つかりませんでした。もう一度試してください',
+  state: '戻ってきた情報が、始めたときと一致しませんでした。もう一度試してください',
+  expired: '始めてから時間がたちすぎました。もう一度試してください',
+  'no-token': 'Google から許可の情報が届きませんでした',
+};
+
+/** Drive の失敗を、画面に出す文にする */
+function driveErrorText(e) {
+  if (e?.status === 401) return 'Google の許可が切れました。もう一度試してください';
+  if (!e?.status) return 'つながりませんでした。電波のよいところで、もう一度試してください';
+  return `Drive の応答がエラーでした（${e.status}）`;
+}
+
+/** 設定の「バックアップ」の中の Drive の欄（プランを開ける状態のときだけ出る節）。persisted＝storagePersisted() の結果 */
+function driveSettingsHtml(persisted) {
+  const on = data.meta.driveConnected;
+  const last = data.meta.lastDriveBackupAt;
+  const buttons = on
+    ? `<button type="button" class="btn btn-primary" data-action="drive-save">${icon('upload')}今すぐ Drive に保存</button>
+          <button type="button" class="btn" data-action="drive-restore">${icon('download')}Drive から戻す</button>
+          <button type="button" class="btn" data-action="drive-disconnect">Drive を切る</button>`
+    : `<button type="button" class="btn btn-primary" data-action="drive-connect">${icon('upload')}Drive につなぐ</button>
+          <button type="button" class="btn" data-action="drive-restore">${icon('download')}Drive から戻す</button>`;
+  const keep = persisted === true ? `<span class="tag good">${icon('check')}オン</span>` : persisted === false ? '<span class="tag">オフ</span>' : '<span class="tag">わからない</span>';
+  return `
+        <div class="set-drive" id="settings-drive">
+          <div class="set-row"><span>Google Drive に自動で保存</span>${on ? `<span class="tag good">${icon('check')}オン</span>` : '<span class="tag">オフ</span>'}</div>
+          <p class="set-text" id="drive-last">最後に Drive へ保存：${last ? dateTimeText(last) : 'まだありません'}</p>
+          <div class="btn-col">
+          ${buttons}
+          </div>
+          <p class="hint">Google Drive の「${drive.FOLDER_NAME}」フォルダーに、日ごとに1つ保存して、${drive.KEEP}日分を残します（同じ日は上書き。古いものは Drive のゴミ箱へ）。その日はじめてアプリを開いたとき、自動で Google を通って保存します（許可済みなら、Google の画面は出ずに戻ります）。うまくいかなかったとき・圏外のときは、「今月」とプランのホームに「Drive に保存」が出ます。中身は暗号化されません。</p>
+          <div class="set-row" id="persist-row"><span>データの保護（ブラウザが自動で消さない設定）</span>${keep}</div>
+          <p class="hint">オフのときは、スマホの空き容量が少なくなると、ブラウザがこのアプリのデータを消すことがあります。</p>
+        </div>`;
+}
+
+/** 空で起動したとき、「今月」の一番上に出すカード（設計書「4」。データが空なら、つないだことがなくても出す：消えたときは「つないだ」の記録も消えているため） */
+function driveRestoreCard() {
+  if (ui.tab !== 'month' || !drive.isEmptyData(data) || getFlag('drive-restore-dismissed')) return '';
+  return `
+    <section class="card drive-restore" id="drive-restore-card">
+      <h2>データがありません</h2>
+      <p>Drive のバックアップから戻しますか？ Google Drive に Finance のバックアップがあれば、日付を選んで戻せます。</p>
+      <div class="btn-col">
+        <button type="button" class="btn btn-primary" data-action="drive-restore">${icon('download')}Drive のバックアップから戻す</button>
+        <button type="button" class="btn btn-ghost" data-action="drive-restore-dismiss">今はしない</button>
+      </div>
+    </section>`;
+}
+
+/** Drive の状態が変わったあと：開いている画面を描き直す（「今月」の「Drive に保存」のカードも） */
+function afterDriveChange() {
+  if (settingsOpen()) refreshSettings();
+  else if ((ui.tab === 'vault' && vaultUnlocked()) || ui.tab === 'month') render();
+}
+
+/** Drive に今日の分を保存する。トークンがなければ Google の画面へ（戻ったら保存）。auto：開いたときの自動の保存 */
+async function driveSaveNow({ auto = false } = {}) {
+  if (driveBusy) return;
+  if (!drive.hasToken()) {
+    drive.startAuth('save');
+    return;
+  }
+  if (drive.isEmptyData(data)) {
+    if (!auto) toast('データが空なので、Drive には保存しませんでした');
+    return;
+  }
+  driveBusy = true;
+  try {
+    const r = await drive.saveBackup(data, todayISO());
+    data.meta.lastDriveBackupAt = nowISO();
+    data.meta.driveConnected = true;
+    persist({ touch: false });
+    if (r.pruneError) console.warn('drive prune', r.pruneError);
+    toast(`Drive に保存しました（${r.name}）`);
+  } catch (e) {
+    console.warn('drive save', e);
+    toast(`Drive に保存できませんでした。${driveErrorText(e)}`, 6000);
+  } finally {
+    driveBusy = false;
+    drivePending = false;
+    afterDriveChange();
+  }
+}
+
+/** 開いたとき：保存の時期で、Google の許可（トークン）が生きていれば、そのまま保存する */
+function maybeAutoDriveSave() {
+  if (driveSaveDue() && drive.hasToken()) driveSaveNow({ auto: true });
+}
+
+/** 「出費を記録」の知らせ（sw.js の kanzai-open）を受けた時刻。直後は自動で Google へ移らない */
+let openMessageAt = 0;
+const anyDialogOpen = () => ['sheet', 'modal', 'pinpad'].some((id) => document.getElementById(id)?.open);
+
+/**
+ * 画面に戻ったとき（日付が変わってから戻ったときも、その日はじめて開いたのと同じに扱う）：
+ * トークンがあれば保存。なければ少し待ってから、入力の途中・プランを開いている・「出費を記録」から来た、のどれでもなければ自動で Google へ
+ */
+function onResumeDrive() {
+  if (drive.hasToken()) {
+    maybeAutoDriveSave();
+    return;
+  }
+  if (!canAutoDrive()) return;
+  setTimeout(() => {
+    if (document.visibilityState !== 'visible' || !canAutoDrive()) return;
+    if (anyDialogOpen() || ui.tab === 'vault' || launchTarget || Date.now() - openMessageAt < 5000) return;
+    autoDriveStart();
+  }, 1000);
+}
+
+async function driveConnect() {
+  drive.startAuth('connect');
+}
+
+async function driveDisconnect() {
+  const ok = await confirmDialog({
+    title: 'Drive への自動保存をやめますか？',
+    message: 'Drive にあるバックアップのファイルは、消えずに残ります。\nGoogle 側の許可も外すときは、Google アカウントの「セキュリティ」→「サードパーティのアプリとサービス」から外してください。',
+    okLabel: 'やめる',
+  });
+  if (!ok) return;
+  drive.forgetToken();
+  data.meta.driveConnected = false;
+  persist({ touch: false });
+  toast('Drive への自動保存をやめました');
+  afterDriveChange();
+}
+
+/** 「Drive から戻す」：トークンがなければ Google の画面へ（戻ったら一覧）。あれば、日付の一覧のシートを出す */
+async function openDriveRestore() {
+  if (!canDriveRestore()) return;
+  if (!drive.hasToken()) {
+    drive.startAuth('restore');
+    return;
+  }
+  if (driveBusy) return;
+  driveBusy = true;
+  let list;
+  try {
+    list = await drive.listBackups();
+  } catch (e) {
+    console.warn('drive list', e);
+    toast(`Drive のバックアップを読めませんでした。${driveErrorText(e)}`, 6000);
+    return;
+  } finally {
+    driveBusy = false;
+  }
+  if (!list.length) {
+    await alertDialog({ title: 'Drive にバックアップがありません', message: `Google Drive の「${drive.FOLDER_NAME}」フォルダーに、Finance のバックアップがまだありません。` });
+    return;
+  }
+  openSheet(`
+    ${sheetHead('Drive から戻す')}
+    <div id="drive-restore-root">
+      <p class="set-text">Google Drive の「${esc(drive.FOLDER_NAME)}」にあるバックアップです。戻す日を選んでください（新しい順）。</p>
+      <div class="btn-col">
+        ${list
+          .map(
+            (f) => `<button type="button" class="btn btn-block drive-pick" data-action="drive-restore-pick" data-id="${esc(f.id)}" data-date="${esc(f.date)}">
+          <span class="drive-pick-date">${dateText(`${f.date}T00:00:00`)}</span>${f.modifiedTime ? `<span class="drive-pick-time">${esc(dateTimeText(f.modifiedTime))} に保存</span>` : ''}
+        </button>`,
+          )
+          .join('')}
+      </div>
+    </div>`);
+}
+
+/** 一覧から選んだバックアップを読み、readBackup を通して、確かめてから入れ替える */
+async function pickDriveRestore(id, date) {
+  if (!canDriveRestore() || driveBusy) return;
+  driveBusy = true;
+  let parsed;
+  try {
+    parsed = readBackup(await drive.loadBackup(id));
+  } catch (e) {
+    console.warn('drive load', e);
+    await alertDialog({ title: '戻せませんでした', message: e?.status || e instanceof TypeError ? driveErrorText(e) : e.message });
+    return;
+  } finally {
+    driveBusy = false;
+  }
+  const when = `${dateText(`${date}T00:00:00`)}のバックアップです。`;
+  // データが空のとき（家計側の画面から）は、件数を出さない短い確認。データがあるとき（プランを開ける状態）は、ファイルの読み込みと同じ確認
+  const empty = drive.isEmptyData(data);
+  const { lines, danger } = empty ? { lines: [when, 'このバックアップの内容を読み込みます。'], danger: false } : replaceLines(parsed, when);
+  const ok = await confirmDialog({ title: 'Drive のバックアップから戻しますか？', message: lines.join('\n'), okLabel: '戻す', danger });
+  if (!ok || !canDriveRestore()) return;
+  const next = parsed.data;
+  next.meta.lastBackupAt = data.meta.lastBackupAt;
+  next.meta.driveConnected = true;
+  next.meta.lastDriveBackupAt = parsed.exportedAt || nowISO();
+  replaceData(next);
+  toast('Drive のバックアップから戻しました');
+}
+
+/**
+ * Google の認可から戻ったあと（起動時）：intent に合わせて、保存・一覧を続ける。
+ * 戻るとページを読み直すので、プランはロックに戻っている（ロックを設定しているとき）
+ */
+async function finishDriveReturn(res) {
+  if (!res.ok) {
+    // 自動（画面を出さない認可）で、Google の画面が要ると返ってきた：知らせずに、「Drive に保存」のボタンにする（今日はもう自動で移らない）
+    if (res.silent && (res.reason === 'interaction' || res.reason === 'denied')) {
+      afterDriveChange();
+      return;
+    }
+    toast(`Drive：${DRIVE_FAIL[res.reason] || `Google の画面でエラーになりました（${res.error || res.reason}）`}`, 8000);
+    afterDriveChange();
+    return;
+  }
+  if (res.intent === 'restore') {
+    if (canDriveRestore()) await openDriveRestore();
+    else toast('Drive につながりました。プランを開いてから、設定の「Drive から戻す」をもう一度押してください', 8000);
+    return;
+  }
+  data.meta.driveConnected = true;
+  if (drive.isEmptyData(data)) {
+    persist({ touch: false });
+    toast('Drive につながりました（データが空なので、まだ保存していません）', 6000);
+    return;
+  }
+  await driveSaveNow();
 }
 
 async function wipeAll() {
@@ -1959,8 +2284,11 @@ async function onClick(e) {
     case 'import':
       $('#import-file').click();
       break;
-    case 'drive-test':
-      drive.startAuth();
+    case 'drive-connect':
+      driveConnect();
+      break;
+    case 'drive-disconnect':
+      driveDisconnect();
       break;
     case 'wipe':
       confirmWipe();
@@ -1971,7 +2299,9 @@ async function onClick(e) {
 }
 
 // ロックに関係なく、いつでも受け付ける操作（設定を開く・閉じる・夜の通知・ホーム画面に追加）
-const ALWAYS_ACTIONS = new Set(['open-settings', 'close-sheet', 'nt-on', 'nt-copy', 'nt-test', 'nt-off', 'install', 'dismiss-install']);
+// Drive から戻す（drive-restore・drive-restore-pick）は、データが空のときは家計側の画面から使うので、ここで受けて中で確かめる（canDriveRestore）。
+// Drive に保存（drive-save）は、家計の「今月」にも出る。保存は画面に何も出さないので、ロック中でも受け付ける
+const ALWAYS_ACTIONS = new Set(['open-settings', 'close-sheet', 'nt-on', 'nt-copy', 'nt-test', 'nt-off', 'install', 'dismiss-install', 'drive-restore', 'drive-restore-pick', 'drive-restore-dismiss', 'drive-save']);
 
 async function onCommonAction(btn) {
   switch (btn.dataset.action) {
@@ -1992,6 +2322,19 @@ async function onCommonAction(btn) {
       break;
     case 'nt-off':
       await turnOffNotify();
+      break;
+    case 'drive-restore':
+      await openDriveRestore();
+      break;
+    case 'drive-restore-pick':
+      await pickDriveRestore(btn.dataset.id, btn.dataset.date);
+      break;
+    case 'drive-save':
+      driveSaveNow();
+      break;
+    case 'drive-restore-dismiss':
+      setFlag('drive-restore-dismissed');
+      render();
       break;
     case 'install': {
       const ev = ui.installPrompt;
@@ -2098,7 +2441,10 @@ function uncoverVault() {
 
 function onVisibility() {
   if (document.visibilityState === 'hidden') coverVault();
-  else uncoverVault();
+  else {
+    uncoverVault();
+    onResumeDrive(); // 画面に戻ったとき：今日の Drive の保存がまだなら（1日1回）
+  }
 }
 
 function debounce(fn, ms) {
@@ -2119,6 +2465,7 @@ function registerServiceWorker() {
   // 夜の通知を押したとき、開いているアプリに sw.js から届く：家計の「今月」へ（ロックはないので、すぐ）
   navigator.serviceWorker.addEventListener('message', (e) => {
     if (e.data?.type !== 'kanzai-open' || e.data.target !== 'spend') return;
+    openMessageAt = Date.now();
     launchTarget = 'spend';
     closeAllDialogs();
     render();
@@ -2164,38 +2511,15 @@ function init() {
   notify.writeFlags(data); // 日付が変わっていても、開いたときに今日の状況にしておく
   budgetView.closePeriods(); // 閉じている間に終わった期間の結果を確定する
 
+  // 認可から戻って保存する途中は、「Drive に保存」のカードを出さない
+  drivePending = !!driveReturn?.ok && driveReturn.intent !== 'restore' && !drive.isEmptyData(data);
   // 起動はいつも家計側で、ロックなし（プランは、押したときにロックの欄を出す）
   $('#app').hidden = false;
   render();
-  if (driveReturn) finishDriveTest(driveReturn);
-}
-
-/**
- * Drive の認可（試験）から戻ったあと（フェーズ0。設計書 drive-backup-design.md「3」のリスクの確認）：
- * うまく戻れたら、Drive にテスト用の小さなファイルを1つ作って、結果をトーストで出す。
- * アプリの画面で戻ったか、ブラウザのタブで戻ったかも出す（実機で確かめるため）
- */
-async function finishDriveTest(res) {
-  const where = matchMedia('(display-mode: standalone)').matches ? 'アプリの画面で戻りました' : 'ブラウザのタブで戻りました';
-  if (!res.ok) {
-    const why = {
-      denied: 'Google の画面で許可されませんでした',
-      'no-state': '戻ってきましたが、始めたときの記録が見つかりませんでした（別の画面で開いた可能性があります）',
-      state: '戻ってきた情報が、始めたときと一致しませんでした',
-      expired: '始めてから時間がたちすぎました',
-      'no-token': 'Google から許可の情報が届きませんでした',
-    }[res.reason] || `Google の画面でエラーになりました（${res.error || res.reason}）`;
-    toast(`Drive の試験：${why}。${where}`, 8000);
-    return;
-  }
-  toast(`Drive につながりました。テスト用のファイルを作っています…（${where}）`, 8000);
-  try {
-    const file = await drive.createTestFile();
-    toast(`Drive にテスト用のファイル「${file.name}」を作りました。${where}`, 8000);
-  } catch (e) {
-    console.warn('drive test', e);
-    toast(`Drive につながりましたが、ファイルを作れませんでした（${e?.message || e}）。${where}`, 8000);
-  }
+  window.addEventListener('online', () => ui.tab === 'month' && !anyDialogOpen() && render());
+  window.addEventListener('offline', () => ui.tab === 'month' && !anyDialogOpen() && render());
+  if (driveReturn) finishDriveReturn(driveReturn);
+  else if (!launchedForSpend && canAutoDrive()) autoDriveStart(); // その日はじめて開いたとき：ボタンなしで自動で Google へ（戻ったら保存）
 }
 
 init();

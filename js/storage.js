@@ -64,7 +64,7 @@ export function emptyData() {
     borrows: [],
     bonuses: [],
     habit: emptyHabit(),
-    meta: { createdAt: now, updatedAt: now, lastBackupAt: null },
+    meta: { createdAt: now, updatedAt: now, lastBackupAt: null, lastDriveBackupAt: null, driveConnected: false },
   };
 }
 
@@ -477,6 +477,9 @@ export function sanitizeData(raw) {
     out.meta.createdAt = isoOr(raw.meta.createdAt, now);
     out.meta.updatedAt = isoOr(raw.meta.updatedAt, now);
     out.meta.lastBackupAt = isoOr(raw.meta.lastBackupAt, null);
+    // Google Drive への自動バックアップ（docs/drive-backup-design.md）：最後に Drive へ保存した日時と、つないでいるか
+    out.meta.lastDriveBackupAt = isoOr(raw.meta.lastDriveBackupAt, null);
+    out.meta.driveConnected = raw.meta.driveConnected === true;
   }
   return out;
 }

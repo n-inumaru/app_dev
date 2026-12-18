@@ -241,7 +241,7 @@ export function createBudgetView({ getData, persist, rerender, goTab }) {
       <button type="button" class="btn btn-primary btn-block" data-action="b-sub" data-key="items">${icon('plus')}収支を入れる</button>
       <button type="button" class="btn btn-block mt-12" data-action="b-spend-add">${icon('edit')}出費だけ記録する</button>
       <p class="hint">収入や固定費を入れずに、出費だけ記録することもできます。あとから収入を入れると、自由に使える額や「今日あと」がわかるようになります。</p>
-      <p class="hint">データはこのスマホの中だけに保存され、外部には送られません。</p>
+      <p class="hint">データはこのスマホの中に保存されます。外部に送るのは、設定で Google Drive への自動保存をオンにしたときだけです。</p>
     </section>`;
   }
 
