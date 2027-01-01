@@ -744,18 +744,22 @@ test('通知の状況：今日の出費の件数・0円の日だけを持ち、�
   const today = '2026-12-20';
   const base = { settings: { payday: 15, shiftEarly: true }, habit: { since: '2026-12-01' } };
   // 記録なし：0件・0円の日でない（連続日数は、数え始めていても入れない＝通知から借金だとわからないように）
-  assert.deepEqual(flagsOf(makeData(base), today), { date: today, count: 0, zero: false });
+  assert.deepEqual(flagsOf(makeData(base), today), { date: today, count: 0, zero: false, prevMissing: true });
   // 記録あり：今日の分だけ数える（昨日・明日の出費は数えない）
   const spends = [spend({ date: today, amount: 500, memo: 'テスト昼食' }), spend({ date: today, amount: 300 }), spend({ date: '2026-12-19', amount: 900 }), spend({ date: '2026-12-21', amount: 100 })];
   const f = flagsOf(makeData({ ...base, spends }), today);
-  assert.deepEqual(f, { date: today, count: 2, zero: false });
-  assert.deepEqual(Object.keys(f).sort(), ['count', 'date', 'zero']);
+  assert.deepEqual(f, { date: today, count: 2, zero: false, prevMissing: false }); // 昨日（12/19）の記録もある
+  assert.deepEqual(Object.keys(f).sort(), ['count', 'date', 'prevMissing', 'zero']);
   assert.ok(!JSON.stringify(f).includes('テスト'), '名前は入らない');
   // 0円の日
-  assert.deepEqual(flagsOf(makeData({ ...base, zeroDays: [today] }), today), { date: today, count: 0, zero: true });
+  assert.deepEqual(flagsOf(makeData({ ...base, zeroDays: [today] }), today), { date: today, count: 0, zero: true, prevMissing: true });
   // 借り直した日・数え始めていないときも、streak は入らない
   assert.ok(!('streak' in flagsOf(makeData({ ...base, borrows: [later({ date: today })] }), today)));
   assert.ok(!('streak' in flagsOf(makeData({ settings: base.settings }), today)));
+  // 昨日の記録がない（prevMissing）：カードを閉じた日・数え始めた日より前・昨日が0円の日は、知らせない
+  assert.equal(flagsOf(makeData(base), today, { dismissed: '2026-12-19' }).prevMissing, false);
+  assert.equal(flagsOf(makeData({ ...base, habit: { since: '2026-12-19' } }), today).prevMissing, false);
+  assert.equal(flagsOf(makeData({ ...base, zeroDays: ['2026-12-19'] }), today).prevMissing, false);
   // データを書き換えない
   assert.doesNotThrow(() => flagsOf(deepFreeze(makeData({ ...base, spends })), today));
 });

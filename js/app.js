@@ -62,7 +62,7 @@ import {
   setError,
 } from './ui.js';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const APP_NAME = 'Finance';
 // 下のタブ：家計の4つ（ロックなし）と「プラン」（内部名 vault。借金の画面をまとめて、ここに入るときだけロック）
 const TITLES = { month: '今月', items: '収支', history: '履歴', whatif: 'もしも', vault: 'プラン' };
@@ -113,8 +113,8 @@ function persist({ touch = true } = {}) {
     return false;
   }
   requestPersist();
-  // 夜の通知のための「今日の記録の状況」（件数・0円の日・連続日数だけ）。出費・0円の日・借り直しの保存は、みなここを通る（設計書「3.7」）
-  notify.writeFlags(data);
+  // 夜の通知のための「今日の記録の状況」（件数・0円の日・昨日の記録がないか、だけ）。出費・0円の日・借り直しの保存は、みなここを通る（設計書「3.7」）
+  notify.writeFlags(data, getPref('ask-dismissed'));
   return true;
 }
 
@@ -1402,44 +1402,51 @@ function budgetCalcHtml() {
       </section>`;
 }
 
+const SHOWN_TEXT = { today: '「今日の出費」を通知', yesterday: '「昨日の出費」を通知', none: '記録済みなので通知なし', failed: '通知を出せなかった' };
+
+/** 定期実行が動いた記録（いつ・何を知らせたか）。実際に何時ごろ動くかを確かめるため */
+function notifyLogHtml(log) {
+  const time = (at) => new Date(at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const rows = log.map((x) => `<li>${esc(time(x.at))}：${SHOWN_TEXT[x.shown] || ''}</li>`).join('');
+  return `
+      <details class="nt-detail">
+        <summary>動いた記録（${log.length}件）</summary>
+        ${log.length ? `<ul class="set-list nt-log">${rows}</ul>` : '<p class="hint">まだ一度も動いていません。</p>'}
+      </details>`;
+}
+
 /**
- * 設定の「夜の通知」の節（設計書「3.7」）。nt＝notify.status() の結果。
- * 購読情報は、ユーザーがコピーして GitHub の非公開リポジトリの secret に手で貼る（アプリからは送らない）
+ * 設定の「記録の通知」の節（設計書 docs/periodic-notify-design.md）。nt＝notify.status() の結果。
+ * Chrome の定期実行で動く。外との通信はない
  */
 function notifyHtml(nt) {
-  const timeNote = '<p class="hint">通知の時刻（毎晩22時ごろ）は、送る側（GitHub の定時実行）で決まるので、アプリの中では変えられません。少し遅れることがあり、まれに届かない日もあります（その日は、アプリの中のお知らせで気づけます）。</p>';
+  const timeNote = '<p class="hint">いつ動くかは Chrome が決めるので、時刻は選べません。朝や昼になる日や、動かない日もあります。18時より前は昨日の分、18時からは今日の分を知らせます。</p>';
   let body;
   if (!nt.supported) {
-    body = '<p class="set-text">この端末・ブラウザでは、通知を使えません。</p>';
+    body = `<p class="set-text">この端末・ブラウザでは、通知を使えません。Android の Chrome で、ホーム画面に追加した ${APP_NAME} から開いてください。</p>`;
   } else if (nt.permission === 'denied') {
     body = `
-      <div class="set-row"><span>夜の通知</span><span class="tag">オフ（許可されていません）</span></div>
+      <div class="set-row"><span>記録の通知</span><span class="tag">オフ（許可されていません）</span></div>
       <p class="set-text nt-help">通知が許可されていません。直し方：ホーム画面の ${APP_NAME} のアイコンを長押し →「アプリ情報」→「通知」をオンにします（ブラウザで開いているときは、アドレスバーの左のアイコン →「権限」→「通知」を許可）。直したら、設定を開き直してください。</p>`;
-  } else if (nt.subscribed) {
+  } else if (nt.on) {
     body = `
-      <div class="set-row"><span>夜の通知</span><span class="tag good">${icon('check')}オン</span></div>
+      <div class="set-row"><span>記録の通知</span><span class="tag good">${icon('check')}オン</span></div>
       <div class="btn-col">
-        <button type="button" class="btn btn-primary" data-action="nt-copy">${icon('copy')}購読情報をコピー</button>
         <button type="button" class="btn" data-action="nt-test">${icon('bell')}テスト通知</button>
         <button type="button" class="btn" data-action="nt-off">通知をやめる</button>
       </div>
-      <p class="hint">コピーした購読情報は、GitHub の非公開リポジトリの secret「PUSH_SUBSCRIPTION」に貼ります。購読し直したときは、貼り直してください。テスト通知は、夜と同じ文の通知を今すぐ出します（GitHub は使いません）。</p>
-      <details class="nt-detail">
-        <summary>購読情報を見る</summary>
-        <textarea class="input nt-json" id="nt-json" readonly rows="5" aria-label="購読情報">${esc(nt.json)}</textarea>
-      </details>`;
+      ${notifyLogHtml(nt.log)}`;
   } else {
     body = `
-      <div class="set-row"><span>夜の通知</span><span class="tag">オフ</span></div>
-      <p class="set-text">毎晩22時ごろ、今日の出費を記録したかを知らせます（記録した日は「今日の記録 OK」）。外に出るのは、通知の送り先の情報だけです。出費・残高などのデータは出ません。</p>
+      <div class="set-row"><span>記録の通知</span><span class="tag">オフ</span></div>
+      <p class="set-text">出費の記録がない日に知らせます（記録した日は通知しません）。スマホの中だけで動き、データは外に出ません。</p>
       <div class="btn-col">
-        <button type="button" class="btn btn-primary" data-action="nt-on">${icon('bell')}夜の通知を使う</button>
-        ${nt.permission === 'granted' ? `<button type="button" class="btn" data-action="nt-test">${icon('bell')}テスト通知</button>` : ''}
+        <button type="button" class="btn btn-primary" data-action="nt-on">${icon('bell')}記録の通知を使う</button>
       </div>`;
   }
   return `
       <section class="set-sec" id="nt-settings">
-        <h3 class="set-title">${icon('bell')}夜の通知</h3>
+        <h3 class="set-title">${icon('bell')}記録の通知</h3>
         ${body}
         ${nt.supported ? timeNote : ''}
       </section>`;
@@ -1451,49 +1458,29 @@ async function refreshNotifySettings() {
 }
 
 async function turnOnNotify() {
-  const r = await notify.subscribe();
+  const r = await notify.enable();
   if (r.ok) {
     await refreshNotifySettings();
-    toast('夜の通知の準備ができました。「購読情報をコピー」で、GitHub の secret に貼ってください', 5000);
+    toast('記録の通知をオンにしました');
     return;
   }
   if (r.reason === 'denied') {
     await refreshNotifySettings();
-    await alertDialog({ title: '通知が許可されませんでした', message: 'このままでは夜の通知を出せません。「夜の通知」の節の直し方で、通知を許可してください。' });
+    await alertDialog({ title: '通知が許可されませんでした', message: 'このままでは通知を出せません。「記録の通知」の節の直し方で、通知を許可してください。' });
   } else if (r.reason === 'dismissed') {
     toast('通知の許可が選ばれませんでした。もう一度押すと、また聞きます');
   } else if (r.reason === 'unsupported') {
     toast('この端末・ブラウザでは、通知を使えません');
+  } else if (r.reason === 'not-installed') {
+    await alertDialog({ title: '定期実行が許可されていません', message: `ホーム画面に追加した ${APP_NAME} のアイコンから開いて、もう一度押してください。` });
   } else {
-    await alertDialog({
-      title: '通知の準備ができませんでした',
-      message: `電波のよい所で、もう一度押してください。続くときは、Chrome を最新にしてください。\n（${r.message || 'エラー'}）`,
-    });
-  }
-}
-
-async function copySubscription() {
-  const st = await notify.status();
-  if (!st.subscribed) {
-    await refreshNotifySettings();
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(st.json);
-    toast('購読情報をコピーしました');
-  } catch {
-    const d = $('.nt-detail');
-    if (d) d.open = true;
-    const ta = $('#nt-json');
-    ta?.focus();
-    ta?.select();
-    toast('コピーできませんでした。「購読情報を見る」の欄を長押しして、全部選んでコピーしてください', 5000);
+    await alertDialog({ title: '通知の準備ができませんでした', message: `もう一度押してください。続くときは、Chrome を最新にしてください。\n（${r.message || 'エラー'}）` });
   }
 }
 
 async function testNotify() {
   try {
-    await notify.testNotify(data);
+    await notify.testNotify(data, getPref('ask-dismissed'));
     toast('テスト通知を出しました');
   } catch (e) {
     toast(`テスト通知を出せませんでした（${e?.message || e}）`, 5000);
@@ -1501,15 +1488,9 @@ async function testNotify() {
 }
 
 async function turnOffNotify() {
-  const ok = await confirmDialog({
-    title: '夜の通知をやめますか？',
-    message: 'このスマホの購読を解除します。\nGitHub の送る側も止めてください（secret の PUSH_SUBSCRIPTION を消す）。止めないと、毎晩「購読が切れています」という失敗のメールが届きます。',
-    okLabel: 'やめる',
-  });
-  if (!ok) return;
-  const done = await notify.unsubscribe();
+  const done = await notify.disable();
   await refreshNotifySettings();
-  toast(done ? '夜の通知をやめました' : '購読を解除できませんでした。もう一度試してください');
+  toast(done ? '記録の通知をやめました' : '止められませんでした。もう一度試してください');
 }
 
 const settingsOpen = () => !!$('#settings-root');
@@ -2007,7 +1988,7 @@ async function wipeAll() {
   closeAllDialogs();
   closeVaultLock();
   render();
-  await notify.clearAll(); // 夜の通知の「今日の記録の状況」と、購読も消す（画面を描き直したあと）
+  await notify.clearAll(); // 通知の「記録の状況」と動いた記録を消し、通知も止める（画面を描き直したあと）
   toast('すべてのデータを消しました');
 }
 
@@ -2015,7 +1996,7 @@ async function confirmWipe() {
   if (!vaultUnlocked()) return;
   const ok = await confirmDialog({
     title: 'すべてのデータを消しますか？',
-    message: '会社・返済の記録・家計・ロックの設定がすべて消えます。夜の通知の購読も解除します。元には戻せません。\n（バックアップのファイルがあれば、読み込んで戻せます。ロックの設定は戻りません）',
+    message: '会社・返済の記録・家計・ロックの設定がすべて消えます。記録の通知も止めます。元には戻せません。\n（バックアップのファイルがあれば、読み込んで戻せます。ロックの設定は戻りません）',
     okLabel: 'すべて消す',
     danger: true,
   });
@@ -2301,7 +2282,7 @@ async function onClick(e) {
 // ロックに関係なく、いつでも受け付ける操作（設定を開く・閉じる・夜の通知・ホーム画面に追加）
 // Drive から戻す（drive-restore・drive-restore-pick）は、データが空のときは家計側の画面から使うので、ここで受けて中で確かめる（canDriveRestore）。
 // Drive に保存（drive-save）は、家計の「今月」にも出る。保存は画面に何も出さないので、ロック中でも受け付ける
-const ALWAYS_ACTIONS = new Set(['open-settings', 'close-sheet', 'nt-on', 'nt-copy', 'nt-test', 'nt-off', 'install', 'dismiss-install', 'drive-restore', 'drive-restore-pick', 'drive-restore-dismiss', 'drive-save']);
+const ALWAYS_ACTIONS = new Set(['open-settings', 'close-sheet', 'nt-on', 'nt-test', 'nt-off', 'install', 'dismiss-install', 'drive-restore', 'drive-restore-pick', 'drive-restore-dismiss', 'drive-save']);
 
 async function onCommonAction(btn) {
   switch (btn.dataset.action) {
@@ -2313,9 +2294,6 @@ async function onCommonAction(btn) {
       break;
     case 'nt-on':
       await turnOnNotify();
-      break;
-    case 'nt-copy':
-      await copySubscription();
       break;
     case 'nt-test':
       await testNotify();
@@ -2508,7 +2486,8 @@ function init() {
     if (onVaultHome()) render();
   });
   registerServiceWorker();
-  notify.writeFlags(data); // 日付が変わっていても、開いたときに今日の状況にしておく
+  notify.writeFlags(data, getPref('ask-dismissed')); // 日付が変わっていても、開いたときに今日の状況にしておく
+  notify.restore(); // 古い方式（プッシュ）の後片付けと、消えていた定期実行の入れ直し
   budgetView.closePeriods(); // 閉じている間に終わった期間の結果を確定する
 
   // 認可から戻って保存する途中は、「Drive に保存」のカードを出さない

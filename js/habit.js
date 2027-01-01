@@ -347,18 +347,19 @@ export function recordStatus(data, today, opts = {}) {
   return { today: t, yesterday: { ...y, ask }, late: t.missing && typeof opts.hour === 'number' && opts.hour >= LATE_HOUR };
 }
 
-// ---- 3.7 プッシュ通知：端末の中の「今日の記録の状況」（kanzai-flags） ----
+// ---- 3.7 夜の通知：端末の中の「記録の状況」（kanzai-flags） ----
 
 /**
- * サービスワーカーが夜の通知の文を決めるための、小さな状況（設計書 3.7）。金額・名前は入れない。
+ * サービスワーカーが通知の文を決めるための、小さな状況（設計書 docs/periodic-notify-design.md）。金額・名前は入れない。
  * - count＝今日の出費の件数、zero＝今日を「0円の日」にしたか
+ * - prevMissing＝昨日の記録がなく、知らせてよい（「昨日のカード」を出すのと同じ条件。閉じた日は知らせない）
  * （2.0.0 から streak＝借り直しなしの連続日数は入れない。古い版が書いた streak が残っていても、sw.js は使わない）
- * @returns {{date: string, count: number, zero: boolean}}
+ * @returns {{date: string, count: number, zero: boolean, prevMissing: boolean}}
  */
-export function flagsOf(data, today) {
-  const t = recordStatus(data, today).today;
+export function flagsOf(data, today, { dismissed = null } = {}) {
+  const st = recordStatus(data, today, { dismissed });
   // 連続日数（streak）は入れない（docs/finance-design.md の「6」。通知から借金だとわからないように）
-  return { date: today, count: t.count, zero: t.zero };
+  return { date: today, count: st.today.count, zero: st.today.zero, prevMissing: st.yesterday.ask };
 }
 
 // ---- 3.1 1タップ記録 ----

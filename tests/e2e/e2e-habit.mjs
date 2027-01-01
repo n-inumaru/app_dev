@@ -1687,47 +1687,40 @@ await reviewBn('w360-light', {}, 360);
 await reviewBn('w360-dark', { colorScheme: 'dark' }, 360);
 
 // ===============================================================
-// K. 強化フェーズ5：夜のプッシュ通知（通知の文・押したとき・設定の「夜の通知」・すべてのデータを消す）
-//   プッシュは、DevTools の ServiceWorker.deliverPushMessage で、サービスワーカーの push を直接起こす（GitHub は使わない）。
-//   本物の購読（pushManager.subscribe）はテスト用のブラウザではできないので、設定の画面のテストでは購読だけ差し替える。
+// K. 出費の記録の通知（定期実行。docs/periodic-notify-design.md）
+//   定期実行は、DevTools の ServiceWorker.dispatchPeriodicSyncEvent で、サービスワーカーの periodicsync を直接起こす。
+//   登録（periodicSync.register）はインストールしたアプリでないとできないので、設定の画面のテストでは登録だけ差し替える。
 // ===============================================================
 const ORIGIN = new URL(BASE).origin;
+const NO_RECORD_PREV = { title: '昨日の出費の記録がありません', body: '押すと記録の画面を開きます' };
 const NO_RECORD = { title: '今日の出費を記録した？', body: '押すと記録の画面を開きます' };
 
 /** 通知の許可を与えたページを開き、サービスワーカー（と、その中の時計）を用意する */
-async function notifyPage({ now = NOW, data = baseData(), tab = 'budget', viewport, colorScheme, fakePush = false, denied = false } = {}) {
+async function notifyPage({ now = NOW, data = baseData(), tab = 'budget', viewport, colorScheme, fakeSync = false, denied = false, notInstalled = false, swTime = '20:00' } = {}) {
   const c = await newPage({ now, ...(viewport ? { viewport } : {}), ...(colorScheme ? { colorScheme } : {}) });
-  if (!denied) await c.context.grantPermissions(['notifications', 'clipboard-read', 'clipboard-write'], { origin: ORIGIN });
-  if (fakePush || denied) {
+  if (!denied) await c.context.grantPermissions(['notifications'], { origin: ORIGIN });
+  if (fakeSync || denied) {
     await c.page.addInitScript(
-      ({ denied }) => {
-        // 購読の差し替え（テスト用のブラウザでは本物の購読ができないため）。endpoint などは架空
-        const state = { sub: null, unsubscribed: 0 };
-        window.__push = state;
-        const make = (key) => ({
-          endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint',
-          options: { applicationServerKey: key, userVisibleOnly: true },
-          toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint', expirationTime: null, keys: { p256dh: 'test-p256dh', auth: 'test-auth' } }),
-          unsubscribe: async () => {
-            state.sub = null;
-            state.unsubscribed += 1;
-            return true;
-          },
-        });
-        PushManager.prototype.getSubscription = async function () {
-          return state.sub;
+      ({ denied, notInstalled }) => {
+        // 定期実行の登録の差し替え。oldPush＝前の方式（プッシュ）の購読が残っている端末のつもり
+        const state = { tags: [], interval: null, unsubscribed: 0 };
+        window.__sync = state;
+        PeriodicSyncManager.prototype.register = async function (tag, opts) {
+          if (notInstalled) throw new DOMException('Permission denied.', 'NotAllowedError');
+          state.tags = [tag];
+          state.interval = opts.minInterval;
         };
-        PushManager.prototype.subscribe = async function (opts) {
-          const k = opts.applicationServerKey;
-          state.sub = make(k.buffer ? k.buffer.slice(k.byteOffset, k.byteOffset + k.byteLength) : k);
-          return state.sub;
+        PeriodicSyncManager.prototype.getTags = async () => state.tags;
+        PeriodicSyncManager.prototype.unregister = async (tag) => {
+          state.tags = state.tags.filter((t) => t !== tag);
         };
+        PushManager.prototype.getSubscription = async () => (state.unsubscribed ? null : { unsubscribe: async () => Boolean(++state.unsubscribed) });
         if (denied) {
           Object.defineProperty(Notification, 'permission', { get: () => 'denied' });
           Notification.requestPermission = async () => 'denied';
         }
       },
-      { denied },
+      { denied, notInstalled },
     );
   }
   const p = c.page;
@@ -1735,18 +1728,20 @@ async function notifyPage({ now = NOW, data = baseData(), tab = 'budget', viewpo
   await p.waitForSelector('#app:not([hidden])');
   await p.evaluate(() => navigator.serviceWorker.ready);
   const sw = c.context.serviceWorkers()[0] || (await c.context.waitForEvent('serviceworker'));
-  // サービスワーカーの時計も、ページと同じ「今日」にする
-  await sw.evaluate((t) => {
-    const Real = Date;
-    self.Date = class extends Real {
-      constructor(...a) {
-        super(...(a.length ? a : [t]));
-      }
-      static now() {
-        return t;
-      }
-    };
-  }, now.getTime());
+  // サービスワーカーの時計を決める（'20:00' なら 2026-12-20 の20時）
+  const setTime = (hhmm) =>
+    sw.evaluate((t) => {
+      const Real = self.__RealDate || (self.__RealDate = Date);
+      self.Date = class extends Real {
+        constructor(...a) {
+          super(...(a.length ? a : [t]));
+        }
+        static now() {
+          return t;
+        }
+      };
+    }, at(hhmm).getTime());
+  await setTime(swTime);
   const cdp = await c.context.newCDPSession(p);
   const regs = [];
   cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => regs.push(...e.registrations));
@@ -1761,68 +1756,67 @@ async function notifyPage({ now = NOW, data = baseData(), tab = 'budget', viewpo
     }
     return null;
   };
-  /** push を直接起こして、出た通知を返す（前の通知は先に閉じる） */
-  const push = async () => {
+  const readLog = () =>
+    p.evaluate(async () => {
+      const res = await (await caches.open('kanzai-synclog')).match(new URL('kanzai-synclog.json', location.href).href);
+      return res ? res.json() : [];
+    });
+  /** 定期実行を直接起こし、動いた記録が増えるのを待って、出た通知を返す（なければ null。前の通知は先に閉じる） */
+  const fire = async (hhmm) => {
+    if (hhmm) await setTime(hhmm);
     await sw.evaluate(async () => {
       for (const x of await self.registration.getNotifications()) x.close();
     });
-    await cdp.send('ServiceWorker.deliverPushMessage', { origin: ORIGIN, registrationId: regs[0].registrationId, data: 'remind' });
-    return lastNotice();
+    const before = JSON.stringify(await readLog());
+    await cdp.send('ServiceWorker.dispatchPeriodicSyncEvent', { origin: ORIGIN, registrationId: regs[0].registrationId, tag: 'kanzai-remind' });
+    for (let i = 0; i < 50 && JSON.stringify(await readLog()) === before; i++) await p.waitForTimeout(100);
+    const log = await readLog();
+    ok(JSON.stringify(log) !== before, `（定期実行が動いた：${hhmm || swTime}・${log[0]?.shown}）`);
+    const list = await notices();
+    return list.length ? { ...list[list.length - 1], count: list.length } : null;
   };
-  return { ...c, p, sw, push, lastNotice, notices };
+  return { ...c, p, sw, fire, setTime, readLog, lastNotice, notices };
 }
 
-step('K1 通知の文：記録なし／記録あり／0円の日／状況が古い日（push を直接起こす）');
+step('K1 知らせる文：時刻（今日／昨日）と、記録の状況（定期実行を直接起こす）');
 const K1 = await notifyPage();
 {
-  const { p, push } = K1;
+  const { p, fire } = K1;
   const km = mk(p);
+  const same = (n, want) => Boolean(n) && n.title === want.title && n.body === want.body;
   const f0 = await waitFlags(p, { date: '2026-12-20' });
-  ok(JSON.stringify(f0) === JSON.stringify({ date: '2026-12-20', count: 0, zero: false }), `開いたときの状況：${JSON.stringify(f0)}（今日の出費0件・0円の日でない。連続日数・金額・名前は入らない）`);
-  let nt = await push();
-  ok(nt.title === NO_RECORD.title && nt.body === NO_RECORD.body, `記録なし：「${nt.title}」「${nt.body}」`);
+  ok(JSON.stringify(f0) === JSON.stringify({ date: '2026-12-20', count: 0, zero: false, prevMissing: true }), `開いたときの状況：${JSON.stringify(f0)}（金額・名前は入らない）`);
+  let nt = await fire('20:01');
+  ok(same(nt, NO_RECORD), `夜・今日の記録なし：「${nt?.title}」`);
   ok(nt.tag === 'kanzai-remind' && nt.data?.url === './?open=spend', `tag は kanzai-remind、押したら ./?open=spend（${nt.tag}・${nt.data?.url}）`);
-  // 1タップで記録 → 記録あり
+  ok(same(await fire('18:00'), NO_RECORD), '18:00 ちょうどからは「今日」');
+  ok(same(await fire('17:59'), NO_RECORD_PREV), '17:59 までは「昨日」');
+  ok(same(await fire('00:05'), NO_RECORD_PREV), '0時すぎも「昨日」');
+  // 1タップで記録 → 夜は通知しない
   await km.qkBtn('テストコンビニ').click();
   await waitFlags(p, { count: 1 });
-  nt = await push();
-  ok(nt.title === '今日の記録 OK' && nt.body === '1件 記録済み', `記録あり：「${nt.title}」「${nt.body}」`);
-  await km.qkBtn('テスト飲み物').click();
-  await waitFlags(p, { count: 2 });
-  nt = await push();
-  ok(nt.body === '2件 記録済み' && nt.count === 1, `2件目：「${nt.body}」。通知は1つ（${nt.count}件）`);
-  // 取り消し → 1件。もう1件も消す（シートから）と、記録なしに戻る
-  await p.click('#toast .toast-btn');
-  await waitFlags(p, { count: 1 });
-  ok(true, '「取り消す」で、状況の件数も 2 → 1');
-  const st = await km.stored();
-  st.budget.spends = st.budget.spends.filter((x) => x.date !== '2026-12-20');
-  await p.evaluate(({ k, v }) => localStorage.setItem(k, v), { k: DATA_KEY, v: JSON.stringify(st) });
-  await p.reload();
-  await p.waitForSelector('#today-card');
-  await waitFlags(p, { count: 0 });
-  nt = await push();
-  ok(nt.title === NO_RECORD.title, '今日の記録がなくなると（開き直したときに書き直す）、また「今日の出費を記録した？」');
-  // 0円の日
-  await p.click('#qk-status [data-action="b-zero-today"]');
-  await waitFlags(p, { zero: true });
-  nt = await push();
-  ok(nt.title === '今日の記録 OK' && nt.body === '今日は「出費なし」の日', `0円の日：「${nt.title}」「${nt.body}」`);
-  await p.click('#toast .toast-btn');
-  await waitFlags(p, { zero: false });
-  nt = await push();
-  ok(nt.title === NO_RECORD.title, '0円の日を取り消すと、また「記録した？」');
-  // 状況が古い（昨日のまま）→ 記録がない扱い。古い版が書いた streak が残っていても、連続の言葉は出さない（2.0.0）
+  ok((await fire('21:00')) === null, '夜・今日の記録あり：通知しない');
+  ok(same(await fire('09:00'), NO_RECORD_PREV), '朝・今日だけ記録して昨日はなし：「昨日」を知らせる');
+  await p.click('#toast .toast-btn').catch(() => {});
+  // 状況を直接入れて、残りの組み合わせを確かめる
   const put = (f) => p.evaluate(async (f) => (await caches.open('kanzai-flags')).put(new URL('kanzai-flags.json', location.href).href, new Response(JSON.stringify(f))), f);
-  await put({ date: '2026-12-19', count: 3, zero: false, streak: 19 });
-  nt = await push();
-  ok(nt.title === NO_RECORD.title, '状況の日付が昨日なら（今日まだ記録していない）、記録がない扱い');
-  await put({ date: '2026-12-20', count: 2, zero: false, streak: 20 });
-  nt = await push();
-  ok(nt.body === '2件 記録済み', `古い版の状況（streak: 20）が残っていても「${nt.body}」だけ`);
-  await put({ date: '2026-12-20', count: 1, zero: false, streak: null });
-  nt = await push();
-  ok(nt.body === '1件 記録済み', 'streak: null でも同じ');
+  await put({ date: '2026-12-20', count: 0, zero: true, prevMissing: false });
+  ok((await fire('22:00')) === null, '夜・「出費なし」の日：通知しない');
+  ok((await fire('08:00')) === null, '朝・昨日の記録あり：通知しない');
+  await put({ date: '2026-12-19', count: 3, zero: false, prevMissing: true });
+  ok((await fire('08:30')) === null, '朝・今日はまだ開いていないが、昨日は記録ずみ：通知しない');
+  ok(same(await fire('20:30'), NO_RECORD), '夜・今日はまだ開いていない：「今日」を知らせる');
+  await put({ date: '2026-12-19', count: 0, zero: false, prevMissing: false });
+  ok(same(await fire('08:10'), NO_RECORD_PREV), '朝・昨日は開いたが記録なし：「昨日」を知らせる');
+  await put({ date: '2026-12-17', count: 2, zero: false, prevMissing: false });
+  ok(same(await fire('08:20'), NO_RECORD_PREV), '朝・3日前から開いていない：「昨日」を知らせる');
+  await put({ date: '2026-12-19', count: 2, zero: false, streak: 20 });
+  nt = await fire('20:40');
+  ok(same(nt, NO_RECORD), '古い版の状況（streak）が残っていても、連続の言葉は出ない');
+  // 動いた記録：20件まで。金額・名前は入らない
+  for (let m = 10; m < 20; m++) await fire(`21:${m}`);
+  const log = await K1.readLog();
+  ok(log.length === 20 && log[0].at > log[1].at && Object.keys(log[0]).sort().join() === 'at,shown', `動いた記録は新しい順に20件まで（${log.length}件。中身は時刻と種類だけ）`);
 }
 
 step('K2 通知を押す：開いているアプリは家計の「今月」へ。開いていなければ ./?open=spend で開く');
@@ -1831,7 +1825,7 @@ step('K2 通知を押す：開いているアプリは家計の「今月」へ�
   await tab(p, 'home');
   await p.waitForSelector('[data-vtab="home"][aria-pressed="true"]');
   ok((await p.locator('#today-card').count()) === 0, '（前提）今はホームを見ている');
-  await K1.push();
+  await K1.fire('20:00');
   await sw.evaluate(async () => {
     const [x] = await self.registration.getNotifications({ tag: 'kanzai-remind' });
     await openFromNotification(x);
@@ -1881,7 +1875,7 @@ step('K3 プランがロック中に通知を押す：ロックを待たずに�
   await p.waitForSelector('#app:not([hidden])');
   await tab(p, 'vault');
   await p.waitForSelector('.vault-lock'); // プランのロックの欄を見ている
-  await c.push();
+  await c.fire();
   await sw.evaluate(async () => openFromNotification((await self.registration.getNotifications())[0]));
   await p.waitForSelector('#today-card');
   ok((await currentTab(p)) === 'month' && (await p.locator('.vault-lock').count()) === 0, 'プランのロックの欄を見ていても、通知を押すとすぐ家計の「今月」');
@@ -1894,59 +1888,64 @@ step('K3 プランがロック中に通知を押す：ロックを待たずに�
   await c.context.close();
 }
 
-step('K4 設定の「夜の通知」：使う → 購読情報をコピー → テスト通知 → やめる');
+step('K4 設定の「記録の通知」：使う → テスト通知 → 動いた記録 → 開き直し → やめる');
 {
-  const c = await notifyPage({ fakePush: true, tab: 'home' });
+  const c = await notifyPage({ fakeSync: true, tab: 'home' });
   const { p } = c;
   const km = mk(p);
+  ok((await p.evaluate(() => window.__sync.unsubscribed)) === 1, '前の方式（プッシュ）の購読が残っていたら、起動のときに外す');
   await p.click('[data-action="open-settings"]');
   await p.waitForSelector('#nt-settings');
   let t = flat(await p.locator('#nt-settings').innerText());
-  ok(t.includes('夜の通知 オフ') && t.includes('毎晩22時ごろ') && t.includes('出費・残高などのデータは出ません') && t.includes('アプリの中では変えられません'), 'オフのとき：説明・データは出ない・時刻は変えられない、の一言');
-  ok((await p.locator('#nt-settings [data-action="nt-on"]').count()) === 1 && (await p.locator('#nt-settings [data-action="nt-test"]').count()) === 1, '「夜の通知を使う」と（許可済みなので）「テスト通知」がある');
+  ok(t.includes('記録の通知 オフ') && t.includes('データは外に出ません') && t.includes('時刻は選べません') && !t.includes('GitHub'), 'オフのとき：説明・データは出ない・時刻は選べない、の一言');
   await p.click('#nt-settings [data-action="nt-on"]');
-  await p.waitForSelector('#nt-settings [data-action="nt-copy"]');
+  await p.waitForSelector('#nt-settings [data-action="nt-off"]');
   t = flat(await p.locator('#nt-settings').innerText());
-  ok(t.includes('夜の通知 オン') && t.includes('PUSH_SUBSCRIPTION'), '使うと「オン」になり、secret に貼る一言が出る');
-  ok((await km.toastText()).includes('購読情報をコピー'), `トースト：${await km.toastText()}`);
-  const json = await p.inputValue('#nt-json');
-  const parsed = JSON.parse(json);
-  ok(parsed.endpoint === 'https://fcm.googleapis.com/fcm/send/test-endpoint' && parsed.keys.auth === 'test-auth' && !json.includes('\n'), '購読情報（1行の JSON）を見られる');
-  const keyLen = await p.evaluate(() => new Uint8Array(window.__push.sub.options.applicationServerKey).length);
-  ok(keyLen === 65, `購読に VAPID の公開鍵（65バイト）を渡している（${keyLen}）`);
-  await p.click('#nt-settings [data-action="nt-copy"]');
-  await p.waitForFunction(() => document.getElementById('toast').textContent.includes('コピーしました'));
-  ok((await p.evaluate(() => navigator.clipboard.readText())) === json, '「購読情報をコピー」で、同じ JSON がクリップボードに入る');
+  ok(t.includes('記録の通知 オン') && t.includes('動いた記録（0件）'), '使うと「オン」になり、動いた記録は0件');
+  const st = await p.evaluate(() => window.__sync);
+  ok(st.tags.join() === 'kanzai-remind' && st.interval === 12 * 3600 * 1000, `定期実行に登録した（${st.tags}・${st.interval / 3600000}時間）`);
   await p.click('#nt-settings [data-action="nt-test"]');
   const nt = await c.lastNotice();
-  ok(nt && nt.title === NO_RECORD.title && nt.body === NO_RECORD.body && nt.tag === 'kanzai-remind', `テスト通知：夜と同じ文（「${nt?.title}」）`);
+  ok(nt && nt.title === NO_RECORD.title && nt.tag === 'kanzai-remind', `テスト通知：今の時刻の文（「${nt?.title}」）`);
+  ok((await c.readLog()).length === 0, 'テスト通知は、動いた記録に残らない');
+  await c.fire('21:30');
+  await c.fire('07:05');
+  await p.click('#sheet [data-action="close-sheet"]');
+  await p.click('[data-action="open-settings"]');
+  await p.click('#nt-settings summary');
+  t = flat(await p.locator('#nt-settings').innerText());
+  ok(t.includes('動いた記録（2件）') && /7:05：「昨日の出費」を通知/.test(t) && /21:30：「今日の出費」を通知/.test(t), `動いた記録に時刻と内容が出る（${flat(await p.locator('.nt-log').innerText())}）`);
   ok(await noOverflow(p), '設定は横にはみ出さない');
   const small = await p.evaluate(() => [...document.querySelectorAll('#nt-settings .btn, #nt-settings summary')].map((e) => ({ c: e.textContent.trim(), h: Math.round(e.getBoundingClientRect().height) })).filter((r) => r.h < 44));
   ok(small.length === 0, `ボタンは44px以上${small.length ? JSON.stringify(small) : ''}`);
-  await p.click('#nt-settings summary');
-  await p.locator('#nt-json').scrollIntoViewIfNeeded();
+  await p.locator('.nt-log').scrollIntoViewIfNeeded();
   await shot('w393-light-notify-on', p, false);
+  // 登録が消えていても（差し替えは開き直すと空になる）、「使う」にしてあれば入れ直す
+  await p.reload();
+  await p.waitForSelector('#app:not([hidden])');
+  await p.waitForFunction(() => window.__sync.tags.length === 1);
+  ok(true, '定期実行の登録が消えていたら、開いたときに入れ直す');
+  await p.click('[data-action="open-settings"]');
   await p.click('#nt-settings [data-action="nt-off"]');
-  ok((await modalText(p)).includes('PUSH_SUBSCRIPTION'), '「やめる」の確認に、GitHub の secret も消す一言');
-  await km.answer(true);
   await p.waitForSelector('#nt-settings [data-action="nt-on"]');
-  ok((await p.evaluate(() => window.__push.sub)) === null && (await km.toastText()) === '夜の通知をやめました', 'やめると、購読が解除されて「オフ」に戻る');
+  ok((await p.evaluate(() => window.__sync.tags.length)) === 0 && (await km.toastText()) === '記録の通知をやめました', 'やめると登録が外れて「オフ」に戻る');
 
-  step('K5 すべてのデータを消す：kanzai-flags も消え、購読も解除される');
+  step('K5 すべてのデータを消す：記録の状況と動いた記録も消え、通知も止まる');
   await p.click('#nt-settings [data-action="nt-on"]');
-  await p.waitForSelector('#nt-settings [data-action="nt-copy"]');
-  ok(await p.evaluate(async () => (await caches.keys()).includes('kanzai-flags')), '消す前：kanzai-flags がある');
+  await p.waitForSelector('#nt-settings [data-action="nt-off"]');
+  const keys = () => p.evaluate(async () => (await caches.keys()).filter((k) => k === 'kanzai-flags' || k === 'kanzai-synclog').length);
+  ok((await keys()) === 2, '消す前：kanzai-flags と kanzai-synclog がある');
   await p.click('[data-action="wipe"]');
   await p.waitForFunction(() => document.getElementById('modal').open);
-  ok((await modalText(p)).includes('夜の通知の購読も解除します'), '確認に「夜の通知の購読も解除します」');
+  ok((await modalText(p)).includes('記録の通知も止めます'), '確認に「記録の通知も止めます」');
   await km.answer(true);
   await p.waitForFunction(() => document.getElementById('toast').textContent.includes('すべてのデータを消しました'));
-  ok(!(await p.evaluate(async () => (await caches.keys()).includes('kanzai-flags'))), 'kanzai-flags が消えた');
-  ok((await p.evaluate(() => window.__push.sub)) === null && (await p.evaluate(() => window.__push.unsubscribed)) === 2, '購読も解除された');
+  ok((await keys()) === 0, 'どちらも消えた');
+  ok((await p.evaluate(() => window.__sync.tags.length)) === 0 && (await p.evaluate(() => localStorage.getItem('kanzai-navi:notify-on'))) === null, '登録も「使う」の印も消えた');
   await c.context.close();
 }
 
-step('K6 通知が許可されていないとき：その旨と直し方。幅360・ダークの見た目');
+step('K6 通知が許可されていない・インストールしていないとき。幅360・ダークの見た目');
 {
   const c = await notifyPage({ denied: true, tab: 'home', viewport: { width: 360, height: 800 }, colorScheme: 'dark' });
   const { p } = c;
@@ -1960,16 +1959,26 @@ step('K6 通知が許可されていないとき：その旨と直し方。幅36
   await c.context.close();
 }
 {
-  const c = await notifyPage({ fakePush: true, tab: 'home', viewport: { width: 360, height: 800 }, colorScheme: 'dark' });
+  const c = await notifyPage({ fakeSync: true, notInstalled: true, tab: 'home', viewport: { width: 360, height: 800 }, colorScheme: 'dark' });
   const { p } = c;
   await p.click('[data-action="open-settings"]');
   await p.click('#nt-settings [data-action="nt-on"]');
-  await p.waitForSelector('#nt-settings [data-action="nt-copy"]');
+  await p.waitForFunction(() => document.getElementById('modal').open);
+  ok((await modalText(p)).includes('アイコンから開いて'), 'インストールしていない：アイコンから開くように案内する');
+  await c.context.close();
+}
+{
+  const c = await notifyPage({ fakeSync: true, tab: 'home', viewport: { width: 360, height: 800 }, colorScheme: 'dark' });
+  const { p } = c;
+  await c.fire('21:30');
+  await p.click('[data-action="open-settings"]');
+  await p.click('#nt-settings [data-action="nt-on"]');
+  await p.waitForSelector('#nt-settings [data-action="nt-off"]');
   await p.click('#nt-settings summary');
-  ok(await noOverflow(p), '幅360・ダーク：オンのときも横にはみ出さない（購読情報の欄は折り返す）');
+  ok(await noOverflow(p), '幅360・ダーク：オンのときも横にはみ出さない');
   const clipped = await p.evaluate(() => [...document.querySelectorAll('#nt-settings .btn, #nt-settings .set-row, #nt-settings .tag')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.trim()));
   ok(clipped.length === 0, `文字が切れていない${clipped.length ? clipped.join(',') : ''}`);
-  await p.locator('#nt-json').scrollIntoViewIfNeeded();
+  await p.locator('.nt-log').scrollIntoViewIfNeeded();
   await shot('w360-dark-notify-on', p, false);
   await c.context.close();
 }

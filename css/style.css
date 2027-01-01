@@ -1543,18 +1543,6 @@ details[open] > summary::before {
   margin-top: 8px;
 }
 
-.nt-json {
-  display: block;
-  min-height: 112px;
-  margin-top: 4px;
-  padding: 10px 12px;
-  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 13px;
-  line-height: 1.5;
-  word-break: break-all;
-  resize: vertical;
-}
-
 .nt-help {
   line-height: 1.7;
 }
